@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { taskApi, categoryApi } from "../taskAPI";
-import { tagApi } from "../productivityAPI";
+import { subtaskApi, tagApi } from "../productivityAPI";
+import { recurrenceApi } from "../recurrenceAPI";
+import { trashApi } from "../trashAPI";
 import type { Task, TaskStatus, Category } from "../types/task";
 import type { Tag } from "../types/productivity";
 import TaskCard from "./TaskCard";
@@ -9,6 +11,8 @@ import TaskToolbar, {
   type StatusFilter,
   type TaskFilters,
 } from "./TaskToolbar";
+import TaskHistoryModal from "./TaskHistoryModal";
+import { ArrowPathIcon, CheckIcon, TrashIcon } from "./Icons";
 import "./TaskDisplay.css";
 
 const PRIORITY_ORDER = { High: 0, Medium: 1, Low: 2 } as const;
@@ -36,12 +40,33 @@ export default function TaskWorkspace({
   const [actionError, setActionError] = useState("");
   const [actionSuccess, setActionSuccess] = useState("");
 
+  // Phase 1: Recurring Task History modal state
+  const [historyTaskId, setHistoryTaskId] = useState<number | null>(null);
+
+  // Phase 2: Undo soft-delete toast state
+  const [undoTarget, setUndoTarget] = useState<{
+    taskId: number;
+    title: string;
+    scope: "series" | "occurrence";
+    occurrenceId?: number | null;
+  } | null>(null);
+
+  // Phase 5: Bulk Selection & Toolbar state
+  const [selectedIds, setSelectedIds] = useState<number[]>([]);
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkDueDate, setBulkDueDate] = useState("");
+
   // Keep filters in sync if parent changes initialStatusFilter
   useEffect(() => {
     if (initialStatusFilter) {
       setFilters((prev) => ({ ...prev, status: initialStatusFilter }));
     }
   }, [initialStatusFilter]);
+
+  // Phase 5: Clear bulk selection whenever active filters/search change so hidden tasks are never silently mutated
+  useEffect(() => {
+    setSelectedIds([]);
+  }, [filters]);
 
   // Load tasks, categories, and tags from FastAPI
   const loadData = useCallback(async () => {
@@ -67,6 +92,61 @@ export default function TaskWorkspace({
     loadData();
   }, [loadData]);
 
+  const toggleSelectTask = useCallback((taskId: number) => {
+    setSelectedIds((prev) =>
+      prev.includes(taskId) ? prev.filter((id) => id !== taskId) : [...prev, taskId]
+    );
+  }, []);
+
+  async function runBulkAction(
+    action:
+      | "complete"
+      | "pending"
+      | "set_priority"
+      | "set_category"
+      | "add_tags"
+      | "remove_tags"
+      | "reschedule"
+      | "trash",
+    extra?: {
+      priority?: "Low" | "Medium" | "High";
+      category_id?: number | null;
+      tag_ids?: number[];
+      due_date?: string;
+    }
+  ) {
+    if (selectedIds.length === 0) return;
+    if (action === "trash") {
+      const ok = window.confirm(
+        `Move ${selectedIds.length} selected task(s) to Trash?\n\nYou can restore them within 30 days from Trash.`
+      );
+      if (!ok) return;
+    }
+    setBulkBusy(true);
+    setActionError("");
+    setActionSuccess("");
+    try {
+      const res = await taskApi.bulkAction({
+        task_ids: selectedIds,
+        action,
+        ...extra,
+      });
+      await loadData();
+      setSelectedIds([]);
+      if (res.skipped_count > 0) {
+        const firstReason = res.skipped_items[0]?.reason || "constraints";
+        setActionSuccess(`${res.message} (${res.skipped_count} skipped: ${firstReason})`);
+      } else {
+        setActionSuccess(res.message);
+      }
+      setTimeout(() => setActionSuccess(""), 4500);
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : "Bulk operation failed");
+    } finally {
+      setBulkBusy(false);
+    }
+  }
+
   // Build a lookup map of category ID -> Name
   const categoriesMap = useMemo(() => {
     const map: Record<number, string> = {};
@@ -81,7 +161,12 @@ export default function TaskWorkspace({
     setActionError("");
     setActionSuccess("");
     try {
-      const updated = await taskApi.update(task.id, { status });
+      const updated = await taskApi.update(task.id, {
+        status,
+        ...(task.is_recurring && task.active_occurrence
+          ? { occurrence_id: task.active_occurrence.id }
+          : {}),
+      });
       setTasks((prev) => prev.map((t) => (t.id === task.id ? updated : t)));
       setActionSuccess(
         status === "Completed"
@@ -90,25 +175,129 @@ export default function TaskWorkspace({
       );
       setTimeout(() => setActionSuccess(""), 3500);
     } catch (e) {
+      const errWithStatus = e as Error & { status?: number };
+      if (errWithStatus.status === 409 && status === "Completed") {
+        const override = window.confirm(
+          `${errWithStatus.message}\n\nDo you want to complete "${task.title}" anyway (override prerequisite dependency)?`
+        );
+        if (override) {
+          try {
+            const updated = await taskApi.update(task.id, {
+              status,
+              force_override: true,
+            });
+            setTasks((prev) => prev.map((t) => (t.id === task.id ? updated : t)));
+            setActionSuccess(`Completed "${task.title}" (dependency override applied).`);
+            setTimeout(() => setActionSuccess(""), 3500);
+            return;
+          } catch (ovErr) {
+            setActionError(ovErr instanceof Error ? ovErr.message : "Override failed");
+            return;
+          }
+        }
+      }
       setActionError(e instanceof Error ? e.message : "Failed to update task status");
     }
   }
 
-  // Handle task deletion with accessible confirmation
+  // Handle inline subtask checkbox toggle from TaskCard
+  async function handleToggleSubtask(task: Task, subtaskId: number) {
+    setActionError("");
+    try {
+      const occId = task.is_recurring ? task.active_occurrence?.id : undefined;
+      const updated = await subtaskApi.toggle(subtaskId, occId);
+      setTasks((prev) =>
+        prev.map((t) =>
+          t.id === task.id
+            ? {
+                ...t,
+                subtasks: (t.subtasks || []).map((s) => (s.id === subtaskId ? updated : s)),
+              }
+            : t
+        )
+      );
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : "Failed to update subtask");
+    }
+  }
+
+  // Handle skipping single recurring occurrence
+  async function handleSkipOccurrence(task: Task) {
+    if (!task.active_occurrence) return;
+    setActionError("");
+    setActionSuccess("");
+    try {
+      await recurrenceApi.skipOccurrence(task.active_occurrence.id);
+      await loadData();
+      setActionSuccess(`Skipped today's occurrence for "${task.title}".`);
+      setTimeout(() => setActionSuccess(""), 3500);
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : "Failed to skip occurrence");
+    }
+  }
+
+  // Handle task soft deletion to Trash with recurring scope support & immediate Undo
   async function handleDelete(task: Task) {
-    const confirmed = window.confirm(
-      `Are you sure you want to delete "${task.title}"?\n\nThis will permanently remove the task.`
-    );
-    if (!confirmed) return;
+    let deleteScope: "series" | "occurrence" = "series";
+    let occId: number | undefined;
+
+    if (task.is_recurring && task.active_occurrence) {
+      const onlyOcc = window.confirm(
+        `"${task.title}" is a recurring task.\n\nClick OK to move ONLY today's occurrence (${task.active_occurrence.scheduled_date}) to Trash, or Cancel to choose deleting the entire recurring series.`
+      );
+      if (onlyOcc) {
+        deleteScope = "occurrence";
+        occId = task.active_occurrence.id;
+      } else {
+        const wholeSeries = window.confirm(
+          `Move the ENTIRE recurring series "${task.title}" to Trash?\n\nYou can restore it within 30 days from Trash.`
+        );
+        if (!wholeSeries) return;
+      }
+    } else {
+      const confirmed = window.confirm(
+        `Move "${task.title}" to Trash?\n\nYou can restore it anytime within 30 days from Trash.`
+      );
+      if (!confirmed) return;
+    }
 
     setActionError("");
     try {
-      await taskApi.remove(task.id);
-      setTasks((prev) => prev.filter((t) => t.id !== task.id));
-      setActionSuccess(`Deleted "${task.title}".`);
+      const res = await taskApi.remove(task.id, {
+        scope: deleteScope,
+        occurrenceId: occId,
+      });
+      await loadData();
+      setUndoTarget({
+        taskId: res.task_id,
+        title: task.title,
+        scope: deleteScope,
+        occurrenceId: res.occurrence_id,
+      });
+      setActionSuccess(res.message);
+      setTimeout(() => {
+        setActionSuccess("");
+        setUndoTarget(null);
+      }, 8000);
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : "Failed to move task to Trash");
+    }
+  }
+
+  async function handleUndoDelete() {
+    if (!undoTarget) return;
+    try {
+      if (undoTarget.scope === "occurrence" && undoTarget.occurrenceId) {
+        await trashApi.restoreOccurrence(undoTarget.occurrenceId);
+      } else {
+        await trashApi.restore(undoTarget.taskId);
+      }
+      setUndoTarget(null);
+      setActionSuccess(`Restored "${undoTarget.title}" from Trash.`);
+      await loadData();
       setTimeout(() => setActionSuccess(""), 3500);
     } catch (e) {
-      setActionError(e instanceof Error ? e.message : "Failed to delete task");
+      setActionError(e instanceof Error ? e.message : "Failed to undo delete");
     }
   }
 
@@ -170,11 +359,12 @@ export default function TaskWorkspace({
         }
       }
 
-      // 6. Search Filter (searches both title and description)
+      // 6. Search Filter (searches title, description, and recurrence label)
       if (search !== "") {
         const titleMatch = t.title.toLowerCase().includes(search);
         const descMatch = t.description ? t.description.toLowerCase().includes(search) : false;
-        if (!titleMatch && !descMatch) return false;
+        const recMatch = t.recurrence_label ? t.recurrence_label.toLowerCase().includes(search) : false;
+        if (!titleMatch && !descMatch && !recMatch) return false;
       }
 
       return true;
@@ -235,9 +425,27 @@ export default function TaskWorkspace({
       {actionSuccess && (
         <div className="workspace-banner workspace-banner-success" role="status">
           <span>{actionSuccess}</span>
-          <button type="button" onClick={() => setActionSuccess("")}>
-            &times;
-          </button>
+          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+            {undoTarget && (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                style={{ padding: "3px 10px", fontSize: "0.78rem" }}
+                onClick={handleUndoDelete}
+              >
+                Undo
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setActionSuccess("");
+                setUndoTarget(null);
+              }}
+            >
+              &times;
+            </button>
+          </div>
         </div>
       )}
 
@@ -250,6 +458,15 @@ export default function TaskWorkspace({
         </div>
       )}
 
+      {/* Workspace Quick Actions Bar */}
+      {onAddTask && (
+        <div style={{ display: "flex", justifyContent: "flex-end", alignItems: "center", marginBottom: "1rem" }}>
+          <button type="button" className="btn btn-primary" onClick={onAddTask}>
+            + New Task
+          </button>
+        </div>
+      )}
+
       {/* Toolbar & Filters */}
       <TaskToolbar
         filters={filters}
@@ -258,6 +475,180 @@ export default function TaskWorkspace({
         tags={tags}
         onChange={setFilters}
       />
+
+      {/* Phase 5: Bulk Selection Header + Floating/Sticky Action Toolbar */}
+      {visibleTasks.length > 0 && (
+        <div className="bulk-select-bar">
+          <div className="bulk-select-left">
+            <button
+              type="button"
+              className="btn btn-secondary"
+              style={{ padding: "5px 11px", fontSize: "0.8rem" }}
+              onClick={() => {
+                const visibleIds = visibleTasks.map((t) => t.id);
+                const allSelected =
+                  visibleIds.length > 0 && visibleIds.every((id) => selectedIds.includes(id));
+                setSelectedIds(allSelected ? [] : visibleIds);
+              }}
+            >
+              {visibleTasks.length > 0 && visibleTasks.every((t) => selectedIds.includes(t.id))
+                ? "Clear Selection"
+                : `Select All Visible (${visibleTasks.length})`}
+            </button>
+            {selectedIds.length > 0 && (
+              <>
+                <span className="bulk-count-pill">{selectedIds.length} selected</span>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  style={{ padding: "4px 9px", fontSize: "0.78rem" }}
+                  onClick={() => setSelectedIds([])}
+                >
+                  Clear
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      {selectedIds.length > 0 && (
+        <div className="bulk-action-toolbar" role="region" aria-label="Bulk actions toolbar">
+          <button
+            type="button"
+            className="bulk-btn bulk-btn-success"
+            disabled={bulkBusy}
+            onClick={() => runBulkAction("complete")}
+            style={{ display: "inline-flex", alignItems: "center", gap: "5px" }}
+          >
+            <CheckIcon size={14} />
+            <span>Complete</span>
+          </button>
+          <button
+            type="button"
+            className="bulk-btn"
+            disabled={bulkBusy}
+            onClick={() => runBulkAction("pending")}
+            style={{ display: "inline-flex", alignItems: "center", gap: "5px" }}
+          >
+            <ArrowPathIcon size={14} />
+            <span>Pending</span>
+          </button>
+
+          <select
+            className="bulk-select"
+            value=""
+            disabled={bulkBusy}
+            aria-label="Bulk set priority"
+            onChange={(e) => {
+              if (e.target.value) {
+                runBulkAction("set_priority", {
+                  priority: e.target.value as "Low" | "Medium" | "High",
+                });
+              }
+            }}
+          >
+            <option value="">Set Priority...</option>
+            <option value="High">High</option>
+            <option value="Medium">Medium</option>
+            <option value="Low">Low</option>
+          </select>
+
+          <select
+            className="bulk-select"
+            value=""
+            disabled={bulkBusy}
+            aria-label="Bulk set category"
+            onChange={(e) => {
+              const val = e.target.value;
+              if (val === "none") {
+                runBulkAction("set_category", { category_id: null });
+              } else if (val) {
+                runBulkAction("set_category", { category_id: Number(val) });
+              }
+            }}
+          >
+            <option value="">Set Category...</option>
+            <option value="none">Uncategorized</option>
+            {categories.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+
+          {tags.length > 0 && (
+            <select
+              className="bulk-select"
+              value=""
+              disabled={bulkBusy}
+              aria-label="Bulk add tag"
+              onChange={(e) => {
+                if (e.target.value) {
+                  runBulkAction("add_tags", { tag_ids: [Number(e.target.value)] });
+                }
+              }}
+            >
+              <option value="">+ Add Tag...</option>
+              {tags.map((tg) => (
+                <option key={tg.id} value={tg.id}>
+                  #{tg.name}
+                </option>
+              ))}
+            </select>
+          )}
+
+          {tags.length > 0 && (
+            <select
+              className="bulk-select"
+              value=""
+              disabled={bulkBusy}
+              aria-label="Bulk remove tag"
+              onChange={(e) => {
+                if (e.target.value) {
+                  runBulkAction("remove_tags", { tag_ids: [Number(e.target.value)] });
+                }
+              }}
+            >
+              <option value="">- Remove Tag...</option>
+              {tags.map((tg) => (
+                <option key={tg.id} value={tg.id}>
+                  #{tg.name}
+                </option>
+              ))}
+            </select>
+          )}
+
+          <div style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+            <input
+              type="date"
+              className="bulk-select"
+              value={bulkDueDate}
+              onChange={(e) => setBulkDueDate(e.target.value)}
+              aria-label="Bulk reschedule due date"
+            />
+            <button
+              type="button"
+              className="bulk-btn"
+              disabled={bulkBusy || !bulkDueDate}
+              onClick={() => runBulkAction("reschedule", { due_date: bulkDueDate })}
+            >
+              Reschedule
+            </button>
+          </div>
+
+          <button
+            type="button"
+            className="bulk-btn bulk-btn-danger"
+            disabled={bulkBusy}
+            onClick={() => runBulkAction("trash")}
+            style={{ display: "inline-flex", alignItems: "center", gap: "5px" }}
+          >
+            <TrashIcon size={14} />
+            <span>Trash</span>
+          </button>
+        </div>
+      )}
 
       {/* Visible Tasks List */}
       {visibleTasks.length === 0 ? (
@@ -297,10 +688,23 @@ export default function TaskWorkspace({
               onStatusChange={handleStatusChange}
               onDelete={handleDelete}
               onEdit={onEdit}
+              onViewHistory={(t) => setHistoryTaskId(t.id)}
+              onSkipOccurrence={handleSkipOccurrence}
+              onToggleSubtask={handleToggleSubtask}
+              selected={selectedIds.includes(task.id)}
+              onToggleSelect={toggleSelectTask}
             />
           ))}
         </ul>
       )}
+
+      {/* Phase 1: Recurring Task Completion History, Streaks, Pause & Reschedule */}
+      <TaskHistoryModal
+        open={historyTaskId !== null}
+        taskId={historyTaskId}
+        onClose={() => setHistoryTaskId(null)}
+        onChanged={loadData}
+      />
     </div>
   );
 }

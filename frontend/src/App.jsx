@@ -15,6 +15,8 @@ import UserAssignedTasks from "./components/UserAssignedTasks";
 import NotificationToast from "./components/NotificationToast";
 import SettingsView from "./components/SettingsView";
 import AuthView from "./components/AuthView";
+import TrashView from "./components/TrashView";
+import HabitTrackerView from "./components/HabitTrackerView";
 import { taskApi } from "./taskAPI";
 import { teamApi } from "./teamAPI";
 import { preferenceApi } from "./productivityAPI";
@@ -215,10 +217,31 @@ function AuthenticatedApp({ onNavigateHome }) {
   // Quick status toggle directly from the Dashboard
   const handleDashboardStatusChange = async (task, newStatus) => {
     try {
-      const updated = await taskApi.update(task.id, { status: newStatus });
+      const updated = await taskApi.update(task.id, {
+        status: newStatus,
+        ...(task.is_recurring && task.active_occurrence
+          ? { occurrence_id: task.active_occurrence.id }
+          : {}),
+      });
       setDashTasks((prev) => prev.map((t) => (t.id === task.id ? updated : t)));
       setRefreshKey((prev) => prev + 1);
     } catch (err) {
+      if (err?.status === 409 && newStatus === "Completed") {
+        const override = window.confirm(
+          `${err.message}\n\nComplete "${task.title}" anyway (override dependency)?`
+        );
+        if (override) {
+          try {
+            const updated = await taskApi.update(task.id, { status: newStatus, force_override: true });
+            setDashTasks((prev) => prev.map((t) => (t.id === task.id ? updated : t)));
+            setRefreshKey((prev) => prev + 1);
+            return;
+          } catch (ovErr) {
+            alert(ovErr instanceof Error ? ovErr.message : "Failed to override task status");
+            return;
+          }
+        }
+      }
       alert(err instanceof Error ? err.message : "Failed to update task status");
     }
   };
@@ -346,6 +369,16 @@ function AuthenticatedApp({ onNavigateHome }) {
           onAddTaskOnDate={(dateStr) => handleAdd({ dueDate: dateStr })}
           onViewAssignment={() => setActiveTab("assigned-to-me")}
         />
+      )}
+
+      {/* Trash & Restore */}
+      {activeTab === "trash" && (
+        <TrashView onRestored={handleSaved} />
+      )}
+
+      {/* Phase 3: Dedicated Habit Tracker */}
+      {activeTab === "habits" && (
+        <HabitTrackerView />
       )}
 
       {/* Tab 5: Completed Tasks View */}

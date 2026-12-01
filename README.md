@@ -3,7 +3,9 @@
 > **Organize Smarter. Achieve More.**  
 > Full-Stack Task & Productivity Platform — Group 5
 
-Planova is a full-stack task management and smart productivity web application built with **React, TypeScript, Vite, FastAPI, SQLAlchemy, and MySQL**. It features user authentication, role-based access control (User and Admin portals), personal and administrative dashboards, interactive Kanban boards, schedule calendars, subtask checklists, custom tags, deadline reminders, in-app notifications, audit activity histories, and customizable user preferences with seamless dark mode support.
+Planova is a full-stack task management and smart productivity web application built with **React, TypeScript, Vite, FastAPI, SQLAlchemy, and MySQL / TiDB Cloud**. It features user authentication with profile editing, role-based access control (User and Admin portals), personal and team dashboards, interactive Kanban boards, schedule calendars, recurring tasks with daily completion history and skip/pause/reschedule controls, a 30-day Trash & Restore bin, a dedicated Habit Tracker, preset/snooze/recurring reminders, bulk task actions, cycle-safe task dependencies, subtask checklists with inline quick-toggle, custom tags, audit activity histories, and customizable user preferences with dark mode support.
+
+For complete upgrade architecture, migration/rollback details (`v4`–`v8`), and teammate setup instructions (Scenarios A–D), see [docs/PRODUCTIVITY_UPGRADE.md](docs/PRODUCTIVITY_UPGRADE.md).
 
 ---
 
@@ -25,10 +27,12 @@ todo-app-project-5/
 ├── frontend/               # React 19 + TypeScript client (Vite)
 │   ├── public/             # Static assets, branding, and icons
 │   ├── src/
-│   │   ├── components/     # UI components (LandingPage, AuthView, Dashboard,
-│   │   │                   # TaskWorkspace, KanbanBoard, TaskCalendar,
-│   │   │                   # TaskFormModal, AdminDashboard, AdminUserManagement,
-│   │   │                   # AdminTaskOverview, SettingsView, NotificationBell)
+│   │   ├── components/     # UI components (LandingPage, AuthView, DashboardOverview,
+│   │   │                   # TaskWorkspace, KanbanBoard, TaskCalendar, TaskFormModal,
+│   │   │                   # TaskHistoryModal, HabitTrackerView, TrashView, Icons,
+│   │   │                   # AdminDashboard, AdminUserManagement, AdminTaskOverview,
+│   │   │                   # AdminTaskAssignments, UserAssignedTasks, SettingsView,
+│   │   │                   # NotificationBell, NotificationToast)
 │   │   ├── context/        # Auth and theme context providers
 │   │   ├── styles/         # Global typography, color variables, and layouts
 │   │   ├── types/          # TypeScript contracts and interfaces
@@ -40,21 +44,25 @@ todo-app-project-5/
 │   ├── app/
 │   │   ├── database/       # SQLAlchemy engine and session factory
 │   │   ├── dependencies/   # Auth and DB dependency injection
-│   │   ├── models/         # SQLAlchemy ORM models (User, Task, Category,
-│   │   │                   # Subtask, Tag, Reminder, Notification, Activity, Prefs)
-│   │   ├── routes/         # API controllers (auth, tasks, categories, admin,
-│   │   │                   # subtasks, tags, reminders, notifications, preferences)
+│   │   ├── models/         # SQLAlchemy ORM models (User, Task, Category, Recurrence,
+│   │   │                   # Habit, Dependency, Subtask, Tag, Reminder, Notification, etc.)
+│   │   ├── routes/         # API controllers (auth, tasks, recurrences, trash, habits,
+│   │   │                   # reminders, notifications, bulk, dependencies, team_tasks, admin)
 │   │   ├── schemas/        # Pydantic v2 validation contracts
-│   │   └── services/       # Business logic and security services
-│   ├── scripts/            # Admin provisioning, migrations, and automated tests
+│   │   ├── services/       # Business logic, security, locking, and cycle safety
+│   │   └── utils/          # Recurrence schedule & streak calculators
+│   ├── scripts/            # DB init/migrations, admin CLI, and automated verification suites
 │   ├── .env.example        # Backend environment template
 │   ├── requirements.txt    # Python dependencies
 │   └── main.py             # FastAPI application entrypoint
 │
-├── database/               # Database schemas and versioned migrations
+├── database/               # Database schemas, versioned migrations, and rollbacks
 │   ├── schema.sql          # Initial database schema (users, categories, tasks)
-│   └── migrations/         # Versioned incremental migrations
-│       └── v2_step7_smart_productivity.sql # Tables 4-10 (subtasks, tags, reminders, etc.)
+│   ├── migrations/         # Incremental migrations (v2 through v8)
+│   └── rollbacks/          # Phase rollback scripts (v4 through v8)
+│
+├── docs/                   # Upgrade & technical documentation
+│   └── PRODUCTIVITY_UPGRADE.md
 │
 ├── .gitignore              # Git ignore rules
 └── README.md               # Project documentation and setup guide
@@ -81,15 +89,14 @@ Ensure you have the following installed on your machine:
    ```bash
    mysql -u root -p
    ```
-3. Initialize the database schema and versioned migrations:
-   ```sql
-   CREATE DATABASE IF NOT EXISTS todo_app CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-   USE todo_app;
-   SOURCE database/schema.sql;
-   SOURCE database/migrations/v2_step7_smart_productivity.sql;
+3. Initialize the base schema and apply all incremental migrations (`v2`–`v8`) without losing existing data using the idempotent initializer after creating `fastapi-backend/.env` (always test on a local database before running against TiDB Cloud):
+   ```bash
+   cd fastapi-backend
+   python scripts/init_cloud_db.py --env .env
    ```
+   Or apply SQL files directly with `python scripts/run_migrations.py`.
 
-All 10 application tables (`users`, `categories`, `tasks`, `subtasks`, `tags`, `task_tags`, `reminders`, `notifications`, `task_activity_logs`, `user_preferences`) will be created.
+All 20 application and migration-tracking tables (`users`, `categories`, `tasks`, `subtasks`, `tags`, `task_tags`, `reminders`, `notifications`, `task_activity_logs`, `user_preferences`, `team_tasks`, `task_assignments`, `assignment_discussions`, `task_recurrence_rules`, `task_occurrences`, `task_occurrence_subtask_states`, `habits`, `habit_logs`, `task_dependencies`, `schema_migrations`) will be created and verified. See [docs/PRODUCTIVITY_UPGRADE.md](docs/PRODUCTIVITY_UPGRADE.md) for the complete migration, rollback, and teammate upgrade guide.
 
 ---
 
@@ -119,13 +126,15 @@ All 10 application tables (`users`, `categories`, `tasks`, `subtasks`, `tags`, `
    ```bash
    cp .env.example .env
    ```
-   Update `.env` with your MySQL credentials and a secure random JWT secret (at least 32 characters):
+   Update `.env` with your MySQL / TiDB Cloud credentials, TLS settings, CORS origins, and a secure random JWT secret (at least 32 characters):
    ```env
    DB_HOST=localhost
    DB_PORT=3306
-   DB_USER=root
-   DB_PASSWORD=your_mysql_password
+   DB_USER=todo_backend
+   DB_PASSWORD=your_database_password_here
    DB_NAME=todo_app
+   DB_SSL=false
+   CORS_ORIGINS=http://localhost:5173
 
    JWT_SECRET_KEY=generate_a_random_secret_minimum_32_characters_here
    JWT_ALGORITHM=HS256
@@ -184,7 +193,21 @@ uvicorn main:app --reload --host 127.0.0.1 --port 8000
 
 ## Running Verification & Automated Test Suites
 
-### Backend Security & End-to-End Suite (56 Tests)
+### Backend Productivity Upgrade & Regression Suites
+Validates Recurring Tasks, Daily History, Skip/Pause/Reschedule, Trash & Restore, Habit Tracker, Improved Reminders, Bulk Actions, Task Dependencies, Profile Editing, and core/team workflows against an isolated test database (`.env.test`):
+
+```bash
+cd fastapi-backend
+python scripts/test_phase1_recurrence.py
+python scripts/test_phase2_trash.py
+python scripts/test_phase3_habits.py
+python scripts/test_phase4_reminders.py
+python scripts/test_phase5_bulk.py
+python scripts/test_phase6_dependencies.py
+python scripts/test_regression_suite.py
+```
+
+### Legacy Backend Security & End-to-End Suite (56 Tests)
 Validates public routing, Argon2id security, JWT signing/expiry, RBAC, tenant isolation, and task workflows:
 
 ```bash

@@ -20,7 +20,7 @@ def get_task_activity(
     current_user: User = Depends(get_current_user)
 ):
     """Retrieve activity history audit trail for a task. Enforces user ownership or Admin privilege."""
-    task = db.query(Task).filter(Task.id == task_id).first()
+    task = db.query(Task).filter(Task.id == task_id, Task.deleted_at.is_(None)).first()
     if not task:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found.")
 

@@ -2,11 +2,40 @@ import { useEffect, useState, useCallback } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
-import { taskApi, categoryApi } from "../taskAPI";
+import { taskApi, categoryApi, dependencyApi } from "../taskAPI";
 import { subtaskApi, tagApi, reminderApi, activityApi } from "../productivityAPI";
+import { recurrenceApi } from "../recurrenceAPI";
+import {
+  CheckCircleIcon,
+  ClockIcon,
+  ExclamationTriangleIcon,
+  LinkIcon,
+  LockClosedIcon,
+  RepeatIcon,
+  TrashIcon,
+} from "./Icons";
 import type { Task, TaskStatus, Category } from "../types/task";
 import type { Subtask, Tag, Reminder, TaskActivityLog } from "../types/productivity";
+import type { TaskDependencyInfo } from "../types/dependency";
+import type {
+  RecurrenceEditScope,
+  RecurrenceEndType,
+  RecurrenceFrequency,
+  RecurrenceIntervalUnit,
+  RecurrencePreviewResponse,
+  RecurrenceRuleConfig,
+} from "../types/recurrence";
 import "./TaskFormModal.css";
+
+const WEEKDAY_OPTIONS = [
+  { id: 1, label: "Mon" },
+  { id: 2, label: "Tue" },
+  { id: 3, label: "Wed" },
+  { id: 4, label: "Thu" },
+  { id: 5, label: "Fri" },
+  { id: 6, label: "Sat" },
+  { id: 7, label: "Sun" },
+];
 
 // Validation rules
 const taskSchema = z.object({
@@ -17,7 +46,7 @@ const taskSchema = z.object({
     .max(255, "Title must be 255 characters or less"),
   description: z.string().optional(),
   category_id: z
-    .union([z.number(), z.string().transform((v) => (v === "" || v === "none" ? null : Number(v)))])
+    .union([z.number(), z.string()])
     .nullable()
     .optional(),
   priority: z.enum(["Low", "Medium", "High"]),
@@ -82,7 +111,7 @@ export default function TaskFormModal({
   onSaved,
 }: TaskFormModalProps) {
   const [activeModalTab, setActiveModalTab] = useState<
-    "details" | "subtasks" | "tags" | "reminder" | "activity"
+    "details" | "subtasks" | "tags" | "dependencies" | "reminder" | "activity"
   >("details");
 
   const [apiError, setApiError] = useState("");
@@ -109,26 +138,57 @@ export default function TaskFormModal({
   const [newTagColor, setNewTagColor] = useState(TAG_COLOR_PALETTE[0]);
   const [tagSaving, setTagSaving] = useState(false);
 
-  // Step 7: Reminder state
-  const [existingReminder, setExistingReminder] = useState<Reminder | null>(null);
+  // Step 7 + Phase 4: Multiple Reminders state
+  const [taskReminders, setTaskReminders] = useState<Reminder[]>([]);
   const [reminderDateTime, setReminderDateTime] = useState("");
+  const [reminderRecurring, setReminderRecurring] = useState(false);
   const [reminderSaving, setReminderSaving] = useState(false);
   const [reminderMessage, setReminderMessage] = useState("");
+  const [quickReminderPreset, setQuickReminderPreset] = useState<
+    "none" | "at_time" | "10_min_before" | "30_min_before" | "1_hour_before" | "1_day_before"
+  >("none");
 
   // Step 7: Activity history state
   const [activityLogs, setActivityLogs] = useState<TaskActivityLog[]>([]);
   const [activityLoading, setActivityLoading] = useState(false);
+
+  // Phase 6: Task Dependencies state
+  const [depInfo, setDepInfo] = useState<TaskDependencyInfo | null>(null);
+  const [availableDepTasks, setAvailableDepTasks] = useState<Task[]>([]);
+  const [selectedPrereqId, setSelectedPrereqId] = useState<string>("");
+  const [depError, setDepError] = useState("");
+  const [depSaving, setDepSaving] = useState(false);
+
+  // Phase 1: Recurrence configuration state
+  const [repeatFreq, setRepeatFreq] = useState<"none" | RecurrenceFrequency>("none");
+  const [intervalValue, setIntervalValue] = useState(1);
+  const [intervalUnit, setIntervalUnit] = useState<RecurrenceIntervalUnit>("day");
+  const [weekdays, setWeekdays] = useState<number[]>([]);
+  const [endType, setEndType] = useState<RecurrenceEndType>("never");
+  const [endDate, setEndDate] = useState("");
+  const [maxOccurrences, setMaxOccurrences] = useState<number>(10);
+  const [editScope, setEditScope] = useState<RecurrenceEditScope>("entire_series");
+  const [previewData, setPreviewData] = useState<RecurrencePreviewResponse | null>(null);
+
+  const localTimezone =
+    task?.timezone ||
+    Intl.DateTimeFormat().resolvedOptions().timeZone ||
+    "UTC";
 
   const {
     register,
     handleSubmit,
     reset,
     setValue,
+    watch,
     formState: { errors, isSubmitting },
   } = useForm<FormValues>({
     resolver: zodResolver(taskSchema),
     defaultValues: emptyValues,
   });
+
+  const watchedDueDate = watch("due_date");
+  const watchedDueTime = watch("due_time");
 
   // Close modal on Escape key press
   useEffect(() => {
@@ -160,25 +220,24 @@ export default function TaskFormModal({
   }, []);
 
   // Load Task-specific subtasks, assigned tags, reminders & activity logs
-  const loadTaskExtraData = useCallback(async (taskId: number) => {
+  const loadTaskExtraData = useCallback(async (taskId: number, occurrenceId?: number) => {
     try {
       setSubtaskLoading(true);
-      const [fetchedSubtasks, taskTags, allReminders] = await Promise.all([
-        subtaskApi.getForTask(taskId).catch(() => [] as Subtask[]),
+      const [fetchedSubtasks, taskTags, remindersForTask, depData, allTasks] = await Promise.all([
+        subtaskApi.getForTask(taskId, occurrenceId).catch(() => [] as Subtask[]),
         tagApi.getForTask(taskId).catch(() => [] as Tag[]),
-        reminderApi.getAll().catch(() => [] as Reminder[]),
+        reminderApi.getAll(taskId).catch(() => [] as Reminder[]),
+        dependencyApi.getForTask(taskId).catch(() => null),
+        taskApi.getAll().catch(() => [] as Task[]),
       ]);
       setSubtasks(fetchedSubtasks);
       setSelectedTagIds(taskTags.map((t) => t.id));
-
-      const foundReminder = allReminders.find((r) => r.task_id === taskId);
-      if (foundReminder) {
-        setExistingReminder(foundReminder);
-        setReminderDateTime(foundReminder.remind_at.slice(0, 16));
-      } else {
-        setExistingReminder(null);
-        setReminderDateTime("");
-      }
+      setTaskReminders(remindersForTask);
+      setReminderDateTime("");
+      setDepInfo(depData);
+      setAvailableDepTasks(allTasks.filter((t) => t.id !== taskId && !t.is_recurring));
+      setDepError("");
+      setSelectedPrereqId("");
     } catch (err) {
       console.error("Failed to load task relations:", err);
     } finally {
@@ -198,12 +257,31 @@ export default function TaskFormModal({
       setShowNewTagInput(false);
       setNewTagName("");
       setReminderMessage("");
+      setEditScope("entire_series");
 
       loadInitialData();
 
       if (mode === "edit" && task) {
         reset(toFormValues(task));
-        loadTaskExtraData(task.id);
+        loadTaskExtraData(task.id, task.active_occurrence?.id);
+        if (task.is_recurring && task.recurrence_rule) {
+          const r = task.recurrence_rule;
+          setRepeatFreq(r.frequency);
+          setIntervalValue(r.interval_value || 1);
+          setIntervalUnit(r.interval_unit || "day");
+          setWeekdays(r.weekdays || []);
+          setEndType(r.end_type || "never");
+          setEndDate(r.end_date || "");
+          setMaxOccurrences(r.max_occurrences || 10);
+        } else {
+          setRepeatFreq("none");
+          setIntervalValue(1);
+          setIntervalUnit("day");
+          setWeekdays([]);
+          setEndType("never");
+          setEndDate("");
+          setMaxOccurrences(10);
+        }
       } else {
         reset({
           ...emptyValues,
@@ -212,12 +290,63 @@ export default function TaskFormModal({
         });
         setSubtasks([]);
         setSelectedTagIds([]);
-        setExistingReminder(null);
+        setTaskReminders([]);
         setReminderDateTime("");
+        setQuickReminderPreset("none");
         setActivityLogs([]);
+        setRepeatFreq("none");
+        setIntervalValue(1);
+        setIntervalUnit("day");
+        setWeekdays([]);
+        setEndType("never");
+        setEndDate("");
+        setMaxOccurrences(10);
       }
     }
   }, [open, mode, task, initialDueDate, initialStatus, reset, loadInitialData, loadTaskExtraData]);
+
+  // Live upcoming occurrence preview when recurrence is active
+  useEffect(() => {
+    if (!open || repeatFreq === "none") {
+      setPreviewData(null);
+      return;
+    }
+    const timer = setTimeout(() => {
+      const cfg: RecurrenceRuleConfig = {
+        frequency: repeatFreq,
+        interval_value: intervalValue,
+        interval_unit: intervalUnit,
+        weekdays,
+        start_date: watchedDueDate || null,
+        scheduled_time: watchedDueTime
+          ? watchedDueTime.length === 5
+            ? `${watchedDueTime}:00`
+            : watchedDueTime
+          : null,
+        timezone: localTimezone,
+        end_type: endType,
+        end_date: endType === "on_date" && endDate ? endDate : null,
+        max_occurrences: endType === "after_count" ? maxOccurrences : null,
+      };
+      recurrenceApi
+        .preview(cfg, 5)
+        .then(setPreviewData)
+        .catch(() => setPreviewData(null));
+    }, 200);
+    return () => clearTimeout(timer);
+  }, [
+    open,
+    repeatFreq,
+    intervalValue,
+    intervalUnit,
+    weekdays,
+    watchedDueDate,
+    watchedDueTime,
+    endType,
+    endDate,
+    maxOccurrences,
+    localTimezone,
+  ]);
 
   // Load activity history when switching to activity tab
   useEffect(() => {
@@ -268,7 +397,8 @@ export default function TaskFormModal({
 
   const handleToggleSubtask = async (subtaskId: number) => {
     try {
-      const updated = await subtaskApi.toggle(subtaskId);
+      const occId = task?.is_recurring ? task.active_occurrence?.id : undefined;
+      const updated = await subtaskApi.toggle(subtaskId, occId);
       setSubtasks((prev) => prev.map((s) => (s.id === subtaskId ? updated : s)));
     } catch (err) {
       alert(err instanceof Error ? err.message : "Failed to update subtask");
@@ -309,16 +439,25 @@ export default function TaskFormModal({
     }
   };
 
-  // Handle Reminder Actions
+  // Handle Multi-Reminder + Preset + Snooze Actions
   const handleSaveReminder = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!task?.id || !reminderDateTime) return;
     setReminderSaving(true);
     setReminderMessage("");
     try {
-      const created = await reminderApi.create(task.id, reminderDateTime);
-      setExistingReminder(created);
-      setReminderMessage("Reminder scheduled successfully.");
+      const browserTimezone =
+        Intl.DateTimeFormat().resolvedOptions().timeZone || localTimezone;
+      const created = await reminderApi.create(task.id, reminderDateTime, {
+        preset_type: "custom",
+        occurrence_id: task.is_recurring ? task.active_occurrence?.id ?? null : null,
+        recurrence_enabled: Boolean(task.is_recurring && reminderRecurring),
+        timezone: browserTimezone,
+      });
+      setTaskReminders((prev) => [...prev.filter((r) => r.id !== created.id), created]);
+      setReminderDateTime("");
+      setReminderMessage("Custom reminder scheduled.");
+      window.dispatchEvent(new CustomEvent("planova:reminders-changed"));
       setTimeout(() => setReminderMessage(""), 3000);
     } catch (err) {
       setReminderMessage(err instanceof Error ? err.message : "Failed to set reminder");
@@ -327,19 +466,90 @@ export default function TaskFormModal({
     }
   };
 
-  const handleDeleteReminder = async () => {
-    if (!existingReminder) return;
+  const handleAddPresetReminder = async (
+    preset: "at_time" | "10_min_before" | "30_min_before" | "1_hour_before" | "1_day_before"
+  ) => {
+    if (!task?.id) return;
+    setReminderSaving(true);
+    setReminderMessage("");
+    try {
+      const created = await reminderApi.create(task.id, "", {
+        preset_type: preset,
+        occurrence_id: task.is_recurring ? task.active_occurrence?.id ?? null : null,
+        recurrence_enabled: Boolean(task.is_recurring && reminderRecurring),
+        timezone: localTimezone,
+      });
+      setTaskReminders((prev) => [...prev.filter((r) => r.id !== created.id), created]);
+      setReminderMessage("Preset reminder added.");
+      window.dispatchEvent(new CustomEvent("planova:reminders-changed"));
+      setTimeout(() => setReminderMessage(""), 3000);
+    } catch (err) {
+      setReminderMessage(err instanceof Error ? err.message : "Failed to add preset reminder");
+    } finally {
+      setReminderSaving(false);
+    }
+  };
+
+  const handleSnoozeReminder = async (reminderId: number, minutes: number) => {
+    setReminderSaving(true);
+    try {
+      const updated = await reminderApi.snooze(reminderId, minutes);
+      setTaskReminders((prev) => prev.map((r) => (r.id === reminderId ? updated : r)));
+      setReminderMessage(`Snoozed reminder by ${minutes}m.`);
+      window.dispatchEvent(new CustomEvent("planova:reminders-changed"));
+      setTimeout(() => setReminderMessage(""), 3000);
+    } catch (err) {
+      setReminderMessage(err instanceof Error ? err.message : "Failed to snooze reminder");
+    } finally {
+      setReminderSaving(false);
+    }
+  };
+
+  const handleDeleteReminder = async (reminderId: number) => {
     try {
       setReminderSaving(true);
-      await reminderApi.delete(existingReminder.id);
-      setExistingReminder(null);
-      setReminderDateTime("");
+      await reminderApi.delete(reminderId);
+      setTaskReminders((prev) => prev.filter((r) => r.id !== reminderId));
       setReminderMessage("Reminder removed.");
       setTimeout(() => setReminderMessage(""), 3000);
     } catch (err) {
       setReminderMessage(err instanceof Error ? err.message : "Failed to remove reminder");
     } finally {
       setReminderSaving(false);
+    }
+  };
+
+  const handleAddDependency = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!task?.id || !selectedPrereqId) return;
+    setDepSaving(true);
+    setDepError("");
+    try {
+      await dependencyApi.add(task.id, Number(selectedPrereqId));
+      const updated = await dependencyApi.getForTask(task.id);
+      setDepInfo(updated);
+      setSelectedPrereqId("");
+      onSaved();
+    } catch (err) {
+      setDepError(err instanceof Error ? err.message : "Failed to add dependency");
+    } finally {
+      setDepSaving(false);
+    }
+  };
+
+  const handleRemoveDependency = async (prereqId: number) => {
+    if (!task?.id) return;
+    setDepSaving(true);
+    setDepError("");
+    try {
+      await dependencyApi.remove(task.id, prereqId);
+      const updated = await dependencyApi.getForTask(task.id);
+      setDepInfo(updated);
+      onSaved();
+    } catch (err) {
+      setDepError(err instanceof Error ? err.message : "Failed to remove dependency");
+    } finally {
+      setDepSaving(false);
     }
   };
 
@@ -351,6 +561,26 @@ export default function TaskFormModal({
         ? Number(values.category_id)
         : null;
 
+    const recurrencePayload: RecurrenceRuleConfig | null =
+      repeatFreq !== "none"
+        ? {
+            frequency: repeatFreq,
+            interval_value: Number(intervalValue) || 1,
+            interval_unit: intervalUnit,
+            weekdays,
+            start_date: values.due_date || null,
+            scheduled_time: values.due_time
+              ? values.due_time.length === 5
+                ? `${values.due_time}:00`
+                : values.due_time
+              : null,
+            timezone: localTimezone,
+            end_type: endType,
+            end_date: endType === "on_date" && endDate ? endDate : null,
+            max_occurrences: endType === "after_count" ? Number(maxOccurrences) || 1 : null,
+          }
+        : null;
+
     const payload = {
       title: values.title.trim(),
       description: values.description?.trim() ? values.description.trim() : null,
@@ -358,12 +588,20 @@ export default function TaskFormModal({
       priority: values.priority,
       due_date: values.due_date ? values.due_date : null,
       due_time: values.due_time ? (values.due_time.length === 5 ? `${values.due_time}:00` : values.due_time) : null,
+      timezone: localTimezone,
+      ...(recurrencePayload ? { recurrence: recurrencePayload } : {}),
     };
 
     try {
       let savedTaskId: number;
       if (mode === "edit" && task) {
-        await taskApi.update(task.id, { ...payload, status: values.status });
+        await taskApi.update(task.id, {
+          ...payload,
+          status: values.status,
+          ...(task.is_recurring
+            ? { edit_scope: editScope, occurrence_id: task.active_occurrence?.id ?? null }
+            : {}),
+        });
         savedTaskId = task.id;
         setSuccess("Task updated successfully.");
       } else {
@@ -378,6 +616,18 @@ export default function TaskFormModal({
       // Sync tags if any were selected
       if (selectedTagIds.length > 0) {
         await tagApi.assignToTask(savedTaskId, selectedTagIds).catch(() => {});
+      }
+
+      // Create quick preset reminder on task creation if chosen
+      if (mode !== "edit" && quickReminderPreset !== "none" && values.due_date) {
+        await reminderApi
+          .create(savedTaskId, "", {
+            preset_type: quickReminderPreset,
+            recurrence_enabled: repeatFreq !== "none",
+            timezone: localTimezone,
+          })
+          .catch(() => {});
+        window.dispatchEvent(new CustomEvent("planova:reminders-changed"));
       }
 
       onSaved();
@@ -490,6 +740,20 @@ export default function TaskFormModal({
             <button
               type="button"
               role="tab"
+              aria-selected={activeModalTab === "dependencies"}
+              className={`tfm-tab-btn ${activeModalTab === "dependencies" ? "active" : ""}`}
+              onClick={() => setActiveModalTab("dependencies")}
+            >
+              <LinkIcon size={15} />
+              <span>Deps</span>
+              {(depInfo?.depends_on.length || 0) > 0 && (
+                <span className="tfm-tab-pill">{depInfo?.depends_on.length}</span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              role="tab"
               aria-selected={activeModalTab === "reminder"}
               className={`tfm-tab-btn ${activeModalTab === "reminder" ? "active" : ""}`}
               onClick={() => setActiveModalTab("reminder")}
@@ -498,7 +762,9 @@ export default function TaskFormModal({
                 <path strokeLinecap="round" strokeLinejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 11-18 0 9 9 0 0118 0z" />
               </svg>
               <span>Reminder</span>
-              {existingReminder && <span className="tfm-tab-dot" />}
+              {taskReminders.length > 0 && (
+                <span className="tfm-tab-pill">{taskReminders.length}</span>
+              )}
             </button>
 
             <button
@@ -685,6 +951,224 @@ export default function TaskFormModal({
               </div>
             </div>
 
+            {/* Quick Reminder Selector during task creation */}
+            {!isEdit && (
+              <div className="tfm-group">
+                <label htmlFor="tfm-quick-reminder" className="tfm-label">
+                  Reminder Alert <span className="tfm-optional">(Requires Due Date)</span>
+                </label>
+                <select
+                  id="tfm-quick-reminder"
+                  className="tfm-select"
+                  disabled={!watchedDueDate}
+                  value={watchedDueDate ? quickReminderPreset : "none"}
+                  onChange={(e) =>
+                    setQuickReminderPreset(
+                      e.target.value as
+                        | "none"
+                        | "at_time"
+                        | "10_min_before"
+                        | "30_min_before"
+                        | "1_hour_before"
+                        | "1_day_before"
+                    )
+                  }
+                >
+                  <option value="none">No automatic reminder</option>
+                  <option value="at_time">At due time</option>
+                  <option value="10_min_before">10 minutes before</option>
+                  <option value="30_min_before">30 minutes before</option>
+                  <option value="1_hour_before">1 hour before</option>
+                  <option value="1_day_before">1 day before</option>
+                </select>
+              </div>
+            )}
+
+            {/* Phase 1: 3-Scope Selector when editing an existing recurring task */}
+            {isEdit && task?.is_recurring && (
+              <div className="tfm-scope-banner">
+                <span className="tfm-label">Apply Edit To (Recurring Series):</span>
+                <div className="tfm-scope-options">
+                  {(
+                    [
+                      { id: "this_occurrence", label: "This occurrence only" },
+                      { id: "this_and_future", label: "This & future occurrences" },
+                      { id: "entire_series", label: "Entire series" },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      className={`tfm-scope-btn ${editScope === opt.id ? "active" : ""}`}
+                      onClick={() => setEditScope(opt.id)}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Phase 1: Repeat Configuration */}
+            <div className="tfm-recurrence-box">
+              <div className="tfm-group" style={{ marginBottom: 0 }}>
+                <label htmlFor="tfm-repeat-freq" className="tfm-label" style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
+                  <RepeatIcon size={14} />
+                  <span>Repeat Schedule</span>
+                </label>
+                <select
+                  id="tfm-repeat-freq"
+                  className="tfm-select"
+                  value={repeatFreq}
+                  disabled={isEdit && task?.is_recurring && editScope === "this_occurrence"}
+                  onChange={(e) => setRepeatFreq(e.target.value as "none" | RecurrenceFrequency)}
+                >
+                  <option value="none">Does not repeat (One-time task)</option>
+                  <option value="daily">Every day</option>
+                  <option value="weekdays">Every weekday (Mon–Fri)</option>
+                  <option value="weekends">Every weekend (Sat–Sun)</option>
+                  <option value="weekly">Every week</option>
+                  <option value="custom_days">Selected days of the week</option>
+                  <option value="monthly">Every month</option>
+                  <option value="yearly">Every year</option>
+                  <option value="custom_interval">Custom interval (e.g. every 2 days / 3 weeks)</option>
+                </select>
+              </div>
+
+              {repeatFreq !== "none" && (
+                <>
+                  {repeatFreq === "custom_interval" && (
+                    <div className="tfm-row-2">
+                      <div className="tfm-group" style={{ marginBottom: 0 }}>
+                        <label htmlFor="tfm-interval-val" className="tfm-label">
+                          Repeat Every
+                        </label>
+                        <input
+                          id="tfm-interval-val"
+                          type="number"
+                          min={1}
+                          max={365}
+                          value={intervalValue}
+                          onChange={(e) => setIntervalValue(Math.max(1, Number(e.target.value) || 1))}
+                          className="tfm-input"
+                        />
+                      </div>
+                      <div className="tfm-group" style={{ marginBottom: 0 }}>
+                        <label htmlFor="tfm-interval-unit" className="tfm-label">
+                          Unit
+                        </label>
+                        <select
+                          id="tfm-interval-unit"
+                          className="tfm-select"
+                          value={intervalUnit}
+                          onChange={(e) => setIntervalUnit(e.target.value as RecurrenceIntervalUnit)}
+                        >
+                          <option value="day">Day(s)</option>
+                          <option value="week">Week(s)</option>
+                          <option value="month">Month(s)</option>
+                          <option value="year">Year(s)</option>
+                        </select>
+                      </div>
+                    </div>
+                  )}
+
+                  {(repeatFreq === "custom_days" ||
+                    repeatFreq === "weekly" ||
+                    (repeatFreq === "custom_interval" && intervalUnit === "week")) && (
+                    <div className="tfm-group" style={{ marginBottom: 0 }}>
+                      <span className="tfm-label">Repeat On Days</span>
+                      <div className="tfm-weekday-pills">
+                        {WEEKDAY_OPTIONS.map((wd) => {
+                          const selected = weekdays.includes(wd.id);
+                          return (
+                            <button
+                              key={wd.id}
+                              type="button"
+                              className={`tfm-weekday-pill ${selected ? "active" : ""}`}
+                              onClick={() =>
+                                setWeekdays((prev) =>
+                                  prev.includes(wd.id)
+                                    ? prev.filter((x) => x !== wd.id)
+                                    : [...prev, wd.id].sort((a, b) => a - b)
+                                )
+                              }
+                            >
+                              {wd.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="tfm-row-2">
+                    <div className="tfm-group" style={{ marginBottom: 0 }}>
+                      <label htmlFor="tfm-end-type" className="tfm-label">
+                        Ends
+                      </label>
+                      <select
+                        id="tfm-end-type"
+                        className="tfm-select"
+                        value={endType}
+                        onChange={(e) => setEndType(e.target.value as RecurrenceEndType)}
+                      >
+                        <option value="never">Never ends</option>
+                        <option value="on_date">Ends on date</option>
+                        <option value="after_count">Ends after occurrences</option>
+                      </select>
+                    </div>
+
+                    {endType === "on_date" && (
+                      <div className="tfm-group" style={{ marginBottom: 0 }}>
+                        <label htmlFor="tfm-end-date" className="tfm-label">
+                          End Date
+                        </label>
+                        <input
+                          id="tfm-end-date"
+                          type="date"
+                          className="tfm-input"
+                          value={endDate}
+                          onChange={(e) => setEndDate(e.target.value)}
+                        />
+                      </div>
+                    )}
+
+                    {endType === "after_count" && (
+                      <div className="tfm-group" style={{ marginBottom: 0 }}>
+                        <label htmlFor="tfm-max-occ" className="tfm-label">
+                          Max Occurrences
+                        </label>
+                        <input
+                          id="tfm-max-occ"
+                          type="number"
+                          min={1}
+                          max={1000}
+                          className="tfm-input"
+                          value={maxOccurrences}
+                          onChange={(e) => setMaxOccurrences(Math.max(1, Number(e.target.value) || 1))}
+                        />
+                      </div>
+                    )}
+                  </div>
+
+                  {previewData && (
+                    <div className="tfm-preview-box">
+                      <div className="tfm-preview-label">
+                        {previewData.human_label} ({localTimezone})
+                      </div>
+                      <div className="tfm-preview-dates">
+                        {previewData.upcoming_dates.map((d) => (
+                          <span key={d} className="tfm-preview-chip">
+                            {d}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+
             {/* Quick Tag Selector in Add Mode */}
             {!isEdit && allTags.length > 0 && (
               <div className="tfm-group">
@@ -754,7 +1238,11 @@ export default function TaskFormModal({
 
             {/* Subtasks List */}
             <div className="subtask-list">
-              {subtasks.length === 0 ? (
+              {subtaskLoading ? (
+                <div className="subtask-empty">
+                  <p>Loading subtasks...</p>
+                </div>
+              ) : subtasks.length === 0 ? (
                 <div className="subtask-empty">
                   <p>No subtasks yet. Add steps or checklist items below.</p>
                 </div>
@@ -897,44 +1385,237 @@ export default function TaskFormModal({
           </div>
         )}
 
-        {/* ================= TAB 4: REMINDER ================= */}
+        {/* ================= TAB 4: DEPENDENCIES (PHASE 6) ================= */}
+        {activeModalTab === "dependencies" && (
+          <div className="tfm-reminder-panel">
+            <p className="tfm-panel-desc">
+              Link prerequisite tasks that must be completed before this task becomes unblocked. Circular dependencies are automatically prevented.
+            </p>
+
+            {task?.is_recurring ? (
+              <div className="tfm-alert tfm-alert-error">
+                Task dependencies are supported for personal one-time tasks only.
+              </div>
+            ) : (
+              <>
+                {depError && (
+                  <div className="tfm-alert tfm-alert-error" role="alert">
+                    <span>{depError}</span>
+                  </div>
+                )}
+
+                {depInfo?.blocked_reason && (
+                  <div
+                    className="tfm-reminder-alert"
+                    style={{
+                      background: "rgba(239, 68, 68, 0.1)",
+                      color: "#b91c1c",
+                      display: "flex",
+                      alignItems: "center",
+                      gap: "6px",
+                    }}
+                  >
+                    <LockClosedIcon size={14} />
+                    <span>{depInfo.blocked_reason}</span>
+                  </div>
+                )}
+
+                <div>
+                  <span className="tfm-label">Depends On (Prerequisites)</span>
+                  {(!depInfo || depInfo.depends_on.length === 0) ? (
+                    <p className="tfm-panel-desc" style={{ marginTop: "4px" }}>
+                      No prerequisites. This task is ready to work on.
+                    </p>
+                  ) : (
+                    <div style={{ display: "flex", flexDirection: "column", gap: "6px", marginTop: "6px" }}>
+                      {depInfo.depends_on.map((p) => (
+                        <div key={p.id} className="existing-reminder-card" style={{ padding: "8px 12px" }}>
+                          <div className="existing-reminder-meta">
+                            <span
+                              className="existing-reminder-title"
+                              style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}
+                            >
+                              {p.is_satisfied ? (
+                                <CheckCircleIcon size={14} style={{ color: "#10b981" }} />
+                              ) : p.in_trash ? (
+                                <TrashIcon size={14} style={{ color: "#94a3b8" }} />
+                              ) : (
+                                <ClockIcon size={14} style={{ color: "#f59e0b" }} />
+                              )}
+                              <span>{p.title}</span>
+                            </span>
+                            <span className="existing-reminder-time" style={{ fontSize: "0.75rem" }}>
+                              {p.in_trash ? "In Trash (restore or remove link)" : `Status: ${p.status} • Priority: ${p.priority}`}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            className="btn-cancel-reminder"
+                            disabled={depSaving}
+                            onClick={() => handleRemoveDependency(p.id)}
+                          >
+                            Remove
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {depInfo && depInfo.blocking.length > 0 && (
+                  <div>
+                    <span className="tfm-label">Blocking (Waiting on this task)</span>
+                    <div style={{ display: "flex", flexDirection: "column", gap: "6px", marginTop: "6px" }}>
+                      {depInfo.blocking.map((b) => (
+                        <div key={b.id} className="existing-reminder-card" style={{ padding: "8px 12px" }}>
+                          <div className="existing-reminder-meta">
+                            <span
+                              className="existing-reminder-title"
+                              style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}
+                            >
+                              <ExclamationTriangleIcon size={14} style={{ color: "#d97706" }} />
+                              <span>{b.title}</span>
+                            </span>
+                            <span className="existing-reminder-time" style={{ fontSize: "0.75rem" }}>
+                              Status: {b.status} • Priority: {b.priority}
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <form onSubmit={handleAddDependency} className="reminder-form">
+                  <label htmlFor="dep-prereq-select" className="tfm-label">
+                    Add Prerequisite Task
+                  </label>
+                  <select
+                    id="dep-prereq-select"
+                    className="tfm-select"
+                    value={selectedPrereqId}
+                    onChange={(e) => setSelectedPrereqId(e.target.value)}
+                  >
+                    <option value="">-- Select prerequisite task --</option>
+                    {availableDepTasks
+                      .filter((t) => !(depInfo?.depends_on.some((d) => d.id === t.id)))
+                      .map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.title} ({t.status})
+                        </option>
+                      ))}
+                  </select>
+                  <button
+                    type="submit"
+                    className="btn btn-primary tfm-btn-sm"
+                    disabled={depSaving || !selectedPrereqId}
+                  >
+                    {depSaving ? "Linking..." : "+ Add Prerequisite"}
+                  </button>
+                </form>
+              </>
+            )}
+          </div>
+        )}
+
+        {/* ================= TAB 5: REMINDER ================= */}
         {activeModalTab === "reminder" && (
           <div className="tfm-reminder-panel">
             <p className="tfm-panel-desc">
-              Schedule an in-app reminder. When the scheduled date/time arrives, Planova sends an alert banner to your notification bell.
+              {isEdit
+                ? `Add one or more reminders using deadline presets or custom date/time (${localTimezone}). Due reminders trigger in-app alerts and optional open-tab browser notifications.`
+                : "Select a Reminder Alert in the Details tab when creating a task, or save the task first to schedule multiple custom reminders and presets here."}
             </p>
 
             {reminderMessage && (
               <div className="tfm-reminder-alert">{reminderMessage}</div>
             )}
 
-            {existingReminder && (
-              <div className="existing-reminder-card">
-                <div className="existing-reminder-icon">⏰</div>
-                <div className="existing-reminder-meta">
-                  <span className="existing-reminder-title">Active Scheduled Reminder</span>
-                  <span className="existing-reminder-time">
-                    {new Date(existingReminder.remind_at).toLocaleString(undefined, {
-                      dateStyle: "medium",
-                      timeStyle: "short",
-                    })}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  className="btn-cancel-reminder"
-                  onClick={handleDeleteReminder}
-                  disabled={reminderSaving}
-                  title="Remove reminder"
-                >
-                  Cancel
-                </button>
+            {task?.is_recurring && (
+              <label style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "0.84rem", fontWeight: 600 }}>
+                <input
+                  type="checkbox"
+                  checked={reminderRecurring}
+                  onChange={(e) => setReminderRecurring(e.target.checked)}
+                />
+                Repeat reminder automatically for future recurring occurrences
+              </label>
+            )}
+
+            {/* Quick Deadline Presets */}
+            <div>
+              <span className="tfm-label" style={{ display: "block", marginBottom: "6px" }}>
+                Quick Deadline Presets {(!task?.due_date && "(requires task Due Date)") || ""}
+              </span>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
+                {(
+                  [
+                    { id: "at_time", label: "At due time" },
+                    { id: "10_min_before", label: "10m before" },
+                    { id: "30_min_before", label: "30m before" },
+                    { id: "1_hour_before", label: "1h before" },
+                    { id: "1_day_before", label: "1 day before" },
+                  ] as const
+                ).map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    className="btn btn-secondary tfm-btn-sm"
+                    disabled={reminderSaving || !task?.due_date}
+                    onClick={() => handleAddPresetReminder(p.id)}
+                  >
+                    + {p.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {taskReminders.length > 0 && (
+              <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+                {taskReminders.map((rem) => (
+                  <div key={rem.id} className="existing-reminder-card">
+                    <div className="existing-reminder-icon">
+                      <ClockIcon size={18} />
+                    </div>
+                    <div className="existing-reminder-meta">
+                      <span className="existing-reminder-title">
+                        {rem.preset_type.replace(/_/g, " ")} ({rem.status})
+                        {rem.recurrence_enabled ? " • Repeating" : ""}
+                      </span>
+                      <span className="existing-reminder-time">
+                        {new Date(rem.remind_at + (rem.remind_at.endsWith("Z") ? "" : "Z")).toLocaleString(undefined, {
+                          dateStyle: "medium",
+                          timeStyle: "short",
+                        })}
+                      </span>
+                    </div>
+                    <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+                      <button
+                        type="button"
+                        className="btn btn-secondary tfm-btn-sm"
+                        onClick={() => handleSnoozeReminder(rem.id, 15)}
+                        disabled={reminderSaving}
+                        title="Snooze 15 minutes"
+                      >
+                        +15m
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-cancel-reminder"
+                        onClick={() => handleDeleteReminder(rem.id)}
+                        disabled={reminderSaving}
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  </div>
+                ))}
               </div>
             )}
 
             <form onSubmit={handleSaveReminder} className="reminder-form">
               <label className="tfm-label" htmlFor="reminder-datetime">
-                {existingReminder ? "Reschedule Reminder" : "Set Alert Date & Time"}
+                Add Custom Date &amp; Time Reminder
               </label>
               <input
                 id="reminder-datetime"
@@ -946,13 +1627,9 @@ export default function TaskFormModal({
               <button
                 type="submit"
                 className="btn btn-primary tfm-btn-sm"
-                disabled={reminderSaving || !reminderDateTime}
+                disabled={!isEdit || reminderSaving || !reminderDateTime}
               >
-                {reminderSaving
-                  ? "Saving..."
-                  : existingReminder
-                  ? "Update Reminder"
-                  : "Schedule Reminder"}
+                {reminderSaving ? "Saving..." : "+ Add Custom Reminder"}
               </button>
             </form>
           </div>
@@ -987,7 +1664,7 @@ export default function TaskFormModal({
                         </span>
                       </div>
                       <p className="activity-details">
-                        {log.details || `Performed action: ${log.action}`}
+                        {log.details || log.changed_fields || `Performed action: ${log.action}`}
                       </p>
                     </div>
                   </div>

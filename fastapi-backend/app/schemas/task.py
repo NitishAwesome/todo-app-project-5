@@ -3,6 +3,13 @@ from typing import Literal
 from pydantic import BaseModel, Field, ConfigDict
 from app.schemas.subtask import SubtaskResponse
 from app.schemas.tag import TagResponse
+from app.schemas.recurrence import (
+    RecurrenceRuleConfig,
+    RecurrenceRuleResponse,
+    RecurrenceEditScope,
+    TaskOccurrenceResponse,
+)
+from app.schemas.dependency import DependencyTaskSummary
 
 
 class TaskCreate(BaseModel):
@@ -15,6 +22,7 @@ class TaskCreate(BaseModel):
     due_datetime: datetime | None = None
     timezone: str = "UTC"
     category_id: int | None = None
+    recurrence: RecurrenceRuleConfig | None = None
 
 
 class TaskUpdate(BaseModel):
@@ -27,6 +35,10 @@ class TaskUpdate(BaseModel):
     due_datetime: datetime | None = None
     timezone: str | None = None
     category_id: int | None = None
+    recurrence: RecurrenceRuleConfig | None = None
+    edit_scope: RecurrenceEditScope = "entire_series"
+    occurrence_id: int | None = None
+    force_override: bool = False
 
 
 class TaskResponse(BaseModel):
@@ -43,6 +55,16 @@ class TaskResponse(BaseModel):
     due_time: time | None = None
     due_datetime: datetime | None = None
     timezone: str = "UTC"
+    is_recurring: bool = False
+    series_root_id: int | None = None
+    recurrence_label: str | None = None
+    recurrence_rule: RecurrenceRuleResponse | None = None
+    active_occurrence: TaskOccurrenceResponse | None = None
+    upcoming_occurrences: list[TaskOccurrenceResponse] = []
+    is_blocked: bool = False
+    blocked_reason: str | None = None
+    depends_on: list[DependencyTaskSummary] = []
+    blocking: list[DependencyTaskSummary] = []
     created_at: datetime
     updated_at: datetime
     subtasks: list[SubtaskResponse] = []

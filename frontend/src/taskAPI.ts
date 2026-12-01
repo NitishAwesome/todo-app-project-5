@@ -1,4 +1,6 @@
 import type { Task, CreateTaskRequest, UpdateTaskRequest, Category } from "./types/task";
+import type { SoftDeleteResponse } from "./types/trash";
+import type { TaskDependencyInfo } from "./types/dependency";
 import { getStoredToken } from "./authAPI";
 
 const BASE_URL = import.meta.env.VITE_API_URL ?? "http://localhost:8000";
@@ -84,7 +86,9 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     } catch {
       if (res.statusText) message = res.statusText;
     }
-    throw new Error(message);
+    const error = new Error(message) as Error & { status?: number };
+    error.status = res.status;
+    throw error;
   }
 
   const text = await res.text();
@@ -114,8 +118,48 @@ export const taskApi = {
     });
   },
 
-  remove: async (id: number): Promise<void> => {
-    await request<void>(`/api/tasks/${id}`, { method: "DELETE" });
+  remove: async (
+    id: number,
+    options?: { scope?: "series" | "occurrence"; occurrenceId?: number }
+  ): Promise<SoftDeleteResponse> => {
+    const params = new URLSearchParams();
+    if (options?.scope) params.set("scope", options.scope);
+    if (options?.occurrenceId) params.set("occurrence_id", String(options.occurrenceId));
+    const qs = params.toString() ? `?${params.toString()}` : "";
+    return await request<SoftDeleteResponse>(`/api/tasks/${id}${qs}`, { method: "DELETE" });
+  },
+
+  bulkAction: async (payload: {
+    task_ids: number[];
+    action:
+      | "complete"
+      | "pending"
+      | "in_progress"
+      | "set_priority"
+      | "set_category"
+      | "add_tags"
+      | "remove_tags"
+      | "reschedule"
+      | "trash"
+      | "restore";
+    priority?: "Low" | "Medium" | "High";
+    category_id?: number | null;
+    tag_ids?: number[];
+    due_date?: string | null;
+    force_override?: boolean;
+  }): Promise<{
+    action: string;
+    requested_count: number;
+    updated_count: number;
+    skipped_count: number;
+    updated_ids: number[];
+    skipped_items: Array<{ task_id: number; reason: string }>;
+    message: string;
+  }> => {
+    return await request("/api/tasks/bulk", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
   },
 };
 
@@ -127,6 +171,23 @@ export const categoryApi = {
     return await request<Category>("/api/categories/", {
       method: "POST",
       body: JSON.stringify({ name }),
+    });
+  },
+};
+
+export const dependencyApi = {
+  getForTask: async (taskId: number): Promise<TaskDependencyInfo> => {
+    return await request<TaskDependencyInfo>(`/api/tasks/${taskId}/dependencies`);
+  },
+  add: async (taskId: number, dependsOnTaskId: number): Promise<void> => {
+    await request(`/api/tasks/${taskId}/dependencies`, {
+      method: "POST",
+      body: JSON.stringify({ depends_on_task_id: dependsOnTaskId }),
+    });
+  },
+  remove: async (taskId: number, dependsOnTaskId: number): Promise<void> => {
+    await request(`/api/tasks/${taskId}/dependencies/${dependsOnTaskId}`, {
+      method: "DELETE",
     });
   },
 };

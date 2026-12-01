@@ -111,7 +111,7 @@ def get_task_tags(
     current_user: User = Depends(get_current_user)
 ):
     """Retrieve all tags associated with a specific task."""
-    task = db.query(Task).filter(Task.id == task_id, Task.user_id == current_user.id).first()
+    task = db.query(Task).filter(Task.id == task_id, Task.user_id == current_user.id, Task.deleted_at.is_(None)).first()
     if not task:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found.")
 
@@ -132,7 +132,7 @@ def assign_task_tags(
     current_user: User = Depends(get_current_user)
 ):
     """Assign a list of tags to a task. Verifies that all tags and the task belong to the authenticated user."""
-    task = db.query(Task).filter(Task.id == task_id, Task.user_id == current_user.id).first()
+    task = db.query(Task).filter(Task.id == task_id, Task.user_id == current_user.id, Task.deleted_at.is_(None)).first()
     if not task:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found.")
 

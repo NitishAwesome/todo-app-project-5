@@ -1,7 +1,9 @@
 import { useState, useMemo, useEffect, useCallback } from "react";
-import { taskApi, categoryApi } from "../taskAPI";
+import { taskApi } from "../taskAPI";
 import { teamApi } from "../teamAPI";
-import type { Task, Category } from "../types/task";
+import { recurrenceApi } from "../recurrenceAPI";
+import type { Task } from "../types/task";
+import type { TaskOccurrence } from "../types/recurrence";
 import type { TaskAssignment } from "../types/team";
 import "./TaskCalendar.css";
 
@@ -15,8 +17,10 @@ interface TaskCalendarProps {
 
 export default function TaskCalendar({ onEdit, onAddTaskOnDate, onViewAssignment }: TaskCalendarProps) {
   const [tasks, setTasks] = useState<Task[]>([]);
+  const [recurringOccurrences, setRecurringOccurrences] = useState<
+    Array<{ task: Task; occurrence: TaskOccurrence }>
+  >([]);
   const [assignments, setAssignments] = useState<TaskAssignment[]>([]);
-  const [categories, setCategories] = useState<Category[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
@@ -26,18 +30,16 @@ export default function TaskCalendar({ onEdit, onAddTaskOnDate, onViewAssignment
   const year = currentDate.getFullYear();
   const month = currentDate.getMonth(); // 0-indexed
 
-  // Fetch real tasks and categories
+  // Fetch real tasks and assignments
   const loadData = useCallback(async () => {
     setLoading(true);
     setError("");
     try {
-      const [fetchedTasks, fetchedCategories, fetchedAssignments] = await Promise.all([
+      const [fetchedTasks, fetchedAssignments] = await Promise.all([
         taskApi.getAll(),
-        categoryApi.getAll().catch(() => [] as Category[]),
         teamApi.getMyAssignedTasks().catch(() => [] as TaskAssignment[]),
       ]);
       setTasks(fetchedTasks);
-      setCategories(fetchedCategories);
       setAssignments(fetchedAssignments);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load calendar tasks");
@@ -49,6 +51,33 @@ export default function TaskCalendar({ onEdit, onAddTaskOnDate, onViewAssignment
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  // Fetch recurring occurrences spanning the currently visible calendar month
+  useEffect(() => {
+    const recurringTasks = tasks.filter((t) => t.is_recurring);
+    if (recurringTasks.length === 0) {
+      setRecurringOccurrences([]);
+      return;
+    }
+    const fromDate = `${year}-${String(month + 1).padStart(2, "0")}-01`;
+    const lastDay = new Date(year, month + 1, 0).getDate();
+    const toDate = `${year}-${String(month + 1).padStart(2, "0")}-${String(lastDay).padStart(2, "0")}`;
+
+    let cancelled = false;
+    Promise.all(
+      recurringTasks.map(async (t) => {
+        const occs = await recurrenceApi.getOccurrences(t.id, fromDate, toDate).catch(() => []);
+        return occs.map((occurrence) => ({ task: t, occurrence }));
+      })
+    ).then((nested) => {
+      if (!cancelled) {
+        setRecurringOccurrences(nested.flat());
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [tasks, year, month]);
 
   // Navigate to previous month
   const handlePrevMonth = () => {
@@ -73,10 +102,11 @@ export default function TaskCalendar({ onEdit, onAddTaskOnDate, onViewAssignment
     });
   }, [currentDate]);
 
-  // Map tasks by date string "YYYY-MM-DD"
+  // Map tasks by date string "YYYY-MM-DD" (non-recurring via due_date; recurring via actual occurrences)
   const tasksByDate = useMemo(() => {
     const map: Record<string, Task[]> = {};
     for (const t of tasks) {
+      if (t.is_recurring) continue;
       if (t.due_date) {
         const dStr = t.due_date.slice(0, 10);
         if (!map[dStr]) {
@@ -85,8 +115,27 @@ export default function TaskCalendar({ onEdit, onAddTaskOnDate, onViewAssignment
         map[dStr].push(t);
       }
     }
+    for (const { task, occurrence } of recurringOccurrences) {
+      const dStr = occurrence.scheduled_date.slice(0, 10);
+      if (!map[dStr]) {
+        map[dStr] = [];
+      }
+      map[dStr].push({
+        ...task,
+        title: occurrence.title_override || task.title,
+        status:
+          occurrence.status === "Completed"
+            ? "Completed"
+            : occurrence.status === "InProgress"
+            ? "InProgress"
+            : "Pending",
+        due_date: occurrence.scheduled_date,
+        due_time: occurrence.scheduled_time,
+        active_occurrence: occurrence,
+      });
+    }
     return map;
-  }, [tasks]);
+  }, [tasks, recurringOccurrences]);
 
   // Map team assignments by date string "YYYY-MM-DD" (Option 2 Integration)
   const assignmentsByDate = useMemo(() => {

@@ -2,6 +2,7 @@ import { useMemo } from "react";
 import type { Task, TaskStatus } from "../types/task";
 import type { TaskAssignment } from "../types/team";
 import { useAuth } from "../context/AuthContext";
+import { RepeatIcon } from "./Icons";
 import "./DashboardOverview.css";
 
 interface DashboardOverviewProps {
@@ -645,7 +646,17 @@ export default function DashboardOverview({
                         onClick={() => onStatusChange(t, "Completed")}
                       />
                       <div className="dash-task-info">
-                        <span className="dash-task-title">{t.title}</span>
+                        <span className="dash-task-title">
+                          {t.is_recurring && (
+                            <span
+                              title={t.recurrence_label || "Recurring task"}
+                              style={{ marginRight: "5px", display: "inline-flex", verticalAlign: "-2px", color: "var(--primary, #4f46e5)" }}
+                            >
+                              <RepeatIcon size={13} />
+                            </span>
+                          )}
+                          {t.title}
+                        </span>
                         <div className="dash-task-meta">
                           <span className={`badge badge-${t.status.toLowerCase()}`}>{t.status}</span>
                           <span style={{ fontWeight: 600 }}>{t.priority}</span>
@@ -703,7 +714,17 @@ export default function DashboardOverview({
                         )}
                       </button>
                       <div className="dash-task-info">
-                        <span className="dash-task-title">{t.title}</span>
+                        <span className="dash-task-title">
+                          {t.is_recurring && (
+                            <span
+                              title={t.recurrence_label || "Recurring task"}
+                              style={{ marginRight: "5px", display: "inline-flex", verticalAlign: "-2px", color: "var(--primary, #4f46e5)" }}
+                            >
+                              <RepeatIcon size={13} />
+                            </span>
+                          )}
+                          {t.title}
+                        </span>
                         <div className="dash-task-meta">
                           <span className={`badge badge-${t.status.toLowerCase()}`}>{t.status}</span>
                           <span style={{ fontWeight: 600 }}>{t.priority}</span>

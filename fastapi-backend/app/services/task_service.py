@@ -1,12 +1,30 @@
 import json
-from datetime import date, time, datetime
+from datetime import date, datetime
 from sqlalchemy.orm import Session
-from sqlalchemy import or_
 
 from app.models.task import Task
 from app.models.category import Category
 from app.models.activity_log import TaskActivityLog
 from app.schemas.task import TaskCreate, TaskUpdate
+from app.services import dependency_service, recurrence_service, trash_service
+from app.services.dependency_service import DependencyBlockedError
+from app.utils.recurrence import utc_now_naive, validate_timezone
+
+
+def _attach_dependencies_to_responses(db: Session, user_id: int, responses: list):
+    if not responses:
+        return responses
+    dep_map = dependency_service.compute_dependency_map(
+        db, [r.id for r in responses], user_id
+    )
+    for r in responses:
+        info = dep_map.get(r.id)
+        if info:
+            r.is_blocked = info.is_blocked
+            r.blocked_reason = info.blocked_reason
+            r.depends_on = info.depends_on
+            r.blocking = info.blocking
+    return responses
 
 
 def create_task(db: Session, task_data: TaskCreate, user_id: int):
@@ -18,6 +36,8 @@ def create_task(db: Session, task_data: TaskCreate, user_id: int):
 
         if not category:
             raise ValueError("Invalid category or category does not belong to you.")
+
+    tz_name = validate_timezone(task_data.timezone or "UTC")
 
     due_dt = None
     if task_data.due_date and task_data.due_time:
@@ -33,11 +53,18 @@ def create_task(db: Session, task_data: TaskCreate, user_id: int):
         due_date=task_data.due_date,
         due_time=task_data.due_time,
         due_datetime=due_dt,
-        timezone=task_data.timezone or "UTC"
+        timezone=tz_name,
+        is_recurring=bool(task_data.recurrence),
     )
 
     db.add(task)
     db.flush()
+
+    if task_data.recurrence is not None:
+        rule = recurrence_service.create_recurrence_rule_for_task(
+            db, task, task_data.recurrence, user_id
+        )
+        recurrence_service.sync_rule_occurrences(db, rule)
 
     # Record activity log
     log = TaskActivityLog(
@@ -49,6 +76,7 @@ def create_task(db: Session, task_data: TaskCreate, user_id: int):
             "priority": task.priority,
             "status": task.status,
             "due_date": str(task.due_date) if task.due_date else None,
+            "is_recurring": task.is_recurring,
         })
     )
     db.add(log)
@@ -56,7 +84,9 @@ def create_task(db: Session, task_data: TaskCreate, user_id: int):
     db.commit()
     db.refresh(task)
 
-    return task
+    resp = recurrence_service.build_task_response(db, task, sync_if_recurring=False)
+    _attach_dependencies_to_responses(db, user_id, [resp])
+    return resp
 
 
 def get_user_tasks(
@@ -67,13 +97,13 @@ def get_user_tasks(
     priority: str | None = None,
     sort: str = "newest"
 ):
-    query = db.query(Task).filter(Task.user_id == user_id)
+    # Sync recurring occurrences first so catch-up/missed/paused states are up-to-date
+    recurrence_service.sync_user_recurring_tasks(db, user_id)
+
+    query = db.query(Task).filter(Task.user_id == user_id, Task.deleted_at.is_(None))
 
     if q:
         query = query.filter(Task.title.ilike(f"%{q}%"))
-
-    if status:
-        query = query.filter(Task.status == status)
 
     if priority:
         query = query.filter(Task.priority == priority)
@@ -85,14 +115,33 @@ def get_user_tasks(
     else:
         query = query.order_by(Task.created_at.desc())
 
-    return query.all()
+    raw_tasks = query.all()
+    responses = [
+        recurrence_service.build_task_response(db, t, sync_if_recurring=False)
+        for t in raw_tasks
+    ]
+
+    if status:
+        responses = [r for r in responses if r.status == status]
+
+    return _attach_dependencies_to_responses(db, user_id, responses)
 
 
 def get_task_by_id(db: Session, task_id: int, user_id: int):
     return db.query(Task).filter(
         Task.id == task_id,
-        Task.user_id == user_id
+        Task.user_id == user_id,
+        Task.deleted_at.is_(None),
     ).first()
+
+
+def get_task_response_by_id(db: Session, task_id: int, user_id: int):
+    task = get_task_by_id(db, task_id, user_id)
+    if not task:
+        return None
+    resp = recurrence_service.build_task_response(db, task, sync_if_recurring=True)
+    _attach_dependencies_to_responses(db, user_id, [resp])
+    return resp
 
 
 def update_task(
@@ -103,6 +152,24 @@ def update_task(
 ):
     updates = task_data.model_dump(exclude_unset=True)
 
+    # If editing a recurring task via scoped edit, recurrence update, or status toggle on active occurrence
+    if task.is_recurring and task.recurrence_rule:
+        # Plain status toggle from TaskCard/Kanban without explicit series fields -> toggle active occurrence only!
+        non_meta_keys = {k for k in updates.keys() if k not in ("edit_scope", "occurrence_id")}
+        if non_meta_keys == {"status"} and task_data.status:
+            occ_id = task_data.occurrence_id
+            if occ_id is None:
+                resp = recurrence_service.build_task_response(db, task, sync_if_recurring=True)
+                if resp.active_occurrence:
+                    occ_id = resp.active_occurrence.id
+            if occ_id:
+                recurrence_service.update_occurrence_status(db, occ_id, user_id, task_data.status)
+                db.refresh(task)
+                return recurrence_service.build_task_response(db, task, sync_if_recurring=False)
+
+        return recurrence_service.edit_recurring_task_with_scope(db, task, task_data, user_id)
+
+    # Non-recurring task update (or upgrading one-time task to recurring)
     if "title" in updates:
         if updates["title"] is None or not updates["title"].strip():
             raise ValueError("Title cannot be empty.")
@@ -117,11 +184,34 @@ def update_task(
         if not category:
             raise ValueError("Invalid category or category does not belong to you.")
 
+    if "timezone" in updates and updates["timezone"]:
+        updates["timezone"] = validate_timezone(updates["timezone"])
+
+    # Enforce dependency guard before marking a personal one-time task as Completed
+    if updates.get("status") == "Completed" and task.status != "Completed":
+        if not task_data.force_override:
+            dependency_service.ensure_task_unblocked_for_completion(db, task.id, user_id)
+        else:
+            # Check if overriding an actual block to record explicit audit trail
+            try:
+                dependency_service.ensure_task_unblocked_for_completion(db, task.id, user_id)
+            except DependencyBlockedError:
+                db.add(
+                    TaskActivityLog(
+                        task_id=task.id,
+                        actor_user_id=user_id,
+                        action="completed_with_dependency_override",
+                        changed_fields=json.dumps({"override": True}),
+                    )
+                )
+
     # Track changed fields for activity logging
     changed = {}
     action_type = "updated"
 
     for key, value in updates.items():
+        if key in ("recurrence", "edit_scope", "occurrence_id", "force_override"):
+            continue
         old_val = getattr(task, key)
         if old_val != value:
             old_str = str(old_val) if isinstance(old_val, (date,)) else old_val
@@ -145,23 +235,29 @@ def update_task(
         t = task.due_time
         task.due_datetime = datetime.combine(d, t) if (d and t) else None
 
+    if task_data.recurrence is not None:
+        rule = recurrence_service.create_recurrence_rule_for_task(
+            db, task, task_data.recurrence, user_id
+        )
+        recurrence_service.sync_rule_occurrences(db, rule)
+        changed["is_recurring"] = {"old": False, "new": True}
+
     if changed:
         log = TaskActivityLog(
             task_id=task.id,
             actor_user_id=user_id,
             action=action_type,
-            changed_fields=json.dumps(changed)
+            changed_fields=json.dumps(changed, default=str)
         )
         db.add(log)
 
     db.commit()
     db.refresh(task)
 
-    return task
+    resp = recurrence_service.build_task_response(db, task, sync_if_recurring=False)
+    _attach_dependencies_to_responses(db, user_id, [resp])
+    return resp
 
 
-def delete_task(db: Session, task: Task):
-    db.delete(task)
-    db.commit()
-
-    return {"message": "Task deleted successfully."}
+def delete_task(db: Session, task: Task, scope: str = "series", occurrence_id: int | None = None):
+    return trash_service.soft_delete_task(db, task, task.user_id, scope=scope, occurrence_id=occurrence_id)

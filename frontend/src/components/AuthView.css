@@ -205,27 +205,39 @@
 }
 
 /* Global Alert Banners */
-.auth-alert {
+.auth-alert,
+.auth-error-banner {
   padding: 12px 14px;
   border-radius: var(--radius);
   font-size: 0.85rem;
   font-weight: 500;
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 10px;
   line-height: 1.4;
+  margin-bottom: 8px;
 }
 
-.auth-alert-error {
-  background: var(--danger-light);
-  color: var(--danger-text);
-  border: 1px solid rgba(239, 68, 68, 0.2);
+.auth-alert svg,
+.auth-error-banner svg {
+  width: 20px;
+  height: 20px;
+  min-width: 20px;
+  min-height: 20px;
+  flex-shrink: 0;
+}
+
+.auth-alert-error,
+.auth-error-banner {
+  background: var(--danger-light, #fef2f2);
+  color: var(--danger-text, #991b1b);
+  border: 1px solid rgba(239, 68, 68, 0.25);
 }
 
 .auth-alert-success {
-  background: var(--success-light);
-  color: var(--success-text);
-  border: 1px solid rgba(16, 185, 129, 0.2);
+  background: var(--success-light, #f0fdf4);
+  color: var(--success-text, #166534);
+  border: 1px solid rgba(16, 185, 129, 0.25);
 }
 
 /* Submit Action Button */

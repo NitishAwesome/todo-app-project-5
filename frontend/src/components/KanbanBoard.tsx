@@ -1,6 +1,7 @@
 import { useState, useMemo, useEffect, useCallback } from "react";
 import { taskApi, categoryApi } from "../taskAPI";
 import type { Task, TaskStatus, Category } from "../types/task";
+import { LockClosedIcon, RepeatIcon } from "./Icons";
 import "./KanbanBoard.css";
 
 const COLUMNS: { id: TaskStatus; title: string; color: string; dotClass: string }[] = [
@@ -72,8 +73,29 @@ export default function KanbanBoard({ onEdit, onAddTaskWithStatus }: KanbanBoard
     setTimeout(() => setToastMessage(""), 3000);
 
     try {
-      await taskApi.update(taskId, { status: newStatus });
+      await taskApi.update(taskId, {
+        status: newStatus,
+        ...(targetTask.is_recurring && targetTask.active_occurrence
+          ? { occurrence_id: targetTask.active_occurrence.id }
+          : {}),
+      });
     } catch (err) {
+      const errWithStatus = err as Error & { status?: number };
+      if (errWithStatus.status === 409 && newStatus === "Completed") {
+        const override = window.confirm(
+          `${errWithStatus.message}\n\nMove "${targetTask.title}" to Completed anyway (override dependency)?`
+        );
+        if (override) {
+          try {
+            await taskApi.update(taskId, { status: newStatus, force_override: true });
+            setToastMessage(`Completed "${targetTask.title}" (dependency override)`);
+            setTimeout(() => setToastMessage(""), 3500);
+            return;
+          } catch {
+            // Fall through to rollback
+          }
+        }
+      }
       // Rollback on failure
       setTasks((prev) =>
         prev.map((t) => (t.id === taskId ? { ...t, status: previousStatus } : t))
@@ -87,20 +109,20 @@ export default function KanbanBoard({ onEdit, onAddTaskWithStatus }: KanbanBoard
     }
   };
 
-  // Delete task with accessible confirmation
+  // Move task to Trash with accessible confirmation Copy
   const handleDelete = async (task: Task) => {
     const confirmed = window.confirm(
-      `Delete task "${task.title}"?\n\nThis will permanently remove it from your workspace.`
+      `Move "${task.title}" to Trash?\n\nYou can restore it within 30 days from the Trash page.`
     );
     if (!confirmed) return;
 
     try {
-      await taskApi.remove(task.id);
+      await taskApi.remove(task.id, { scope: "series" });
       setTasks((prev) => prev.filter((t) => t.id !== task.id));
-      setToastMessage(`Deleted "${task.title}".`);
-      setTimeout(() => setToastMessage(""), 3000);
+      setToastMessage(`Moved "${task.title}" to Trash.`);
+      setTimeout(() => setToastMessage(""), 3500);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to delete task");
+      setError(err instanceof Error ? err.message : "Failed to move task to Trash");
     }
   };
 
@@ -299,7 +321,25 @@ export default function KanbanBoard({ onEdit, onAddTaskWithStatus }: KanbanBoard
                         </div>
 
                         {/* Title */}
-                        <h4 className="kanban-card-title">{task.title}</h4>
+                        <h4 className="kanban-card-title">
+                          {task.is_blocked && (
+                            <span
+                              title={task.blocked_reason || "Blocked by prerequisites"}
+                              style={{ marginRight: "5px", display: "inline-flex", verticalAlign: "-2px", color: "#dc2626" }}
+                            >
+                              <LockClosedIcon size={13} />
+                            </span>
+                          )}
+                          {task.is_recurring && (
+                            <span
+                              title={task.recurrence_label || "Recurring task"}
+                              style={{ marginRight: "5px", display: "inline-flex", verticalAlign: "-2px", color: "var(--primary, #4f46e5)" }}
+                            >
+                              <RepeatIcon size={13} />
+                            </span>
+                          )}
+                          {task.title}
+                        </h4>
 
                         {/* Description snippet */}
                         {task.description && (

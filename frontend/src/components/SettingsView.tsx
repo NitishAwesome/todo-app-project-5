@@ -1,7 +1,7 @@
 import { useState, useEffect } from "react";
 import { useAuth } from "../context/AuthContext";
+import { authApi } from "../authAPI";
 import { preferenceApi } from "../productivityAPI";
-import type { UserPreference } from "../types/productivity";
 import "./SettingsView.css";
 
 interface SettingsViewProps {
@@ -23,17 +23,36 @@ const COMMON_TIMEZONES = [
 ];
 
 export default function SettingsView({ onThemeChange }: SettingsViewProps) {
-  const { user } = useAuth();
-  const [preferences, setPreferences] = useState<UserPreference | null>(null);
+  const { user, updateUser } = useAuth();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [error, setError] = useState("");
 
+  // Profile editing states
+  const [editingProfile, setEditingProfile] = useState(false);
+  const [profileName, setProfileName] = useState(user?.name ?? "");
+  const [profileEmail, setProfileEmail] = useState(user?.email ?? "");
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [profileSaving, setProfileSaving] = useState(false);
+  const [profileError, setProfileError] = useState("");
+  const [profileSuccess, setProfileSuccess] = useState("");
+
+  useEffect(() => {
+    if (user) {
+      setProfileName(user.name);
+      setProfileEmail(user.email);
+    }
+  }, [user]);
+
   // Form states
   const [theme, setTheme] = useState<"light" | "dark" | "system">("light");
   const [defaultView, setDefaultView] = useState<"dashboard" | "tasks" | "kanban" | "calendar">("dashboard");
   const [notificationsEnabled, setNotificationsEnabled] = useState(true);
+  const [browserAlertsEnabled, setBrowserAlertsEnabled] = useState(() =>
+    typeof window !== "undefined" && localStorage.getItem("planova_browser_notif") === "true"
+  );
   const [timezone, setTimezone] = useState("UTC");
 
   // Load user preferences from FastAPI backend
@@ -44,7 +63,6 @@ export default function SettingsView({ onThemeChange }: SettingsViewProps) {
         setLoading(true);
         const data = await preferenceApi.get();
         if (isMounted) {
-          setPreferences(data);
           setTheme(data.theme);
           setDefaultView(data.default_task_view);
           setNotificationsEnabled(data.notifications_enabled);
@@ -79,6 +97,47 @@ export default function SettingsView({ onThemeChange }: SettingsViewProps) {
     }
   };
 
+  const handleProfileSave = async () => {
+    setProfileError("");
+    setProfileSuccess("");
+    const trimmedName = profileName.trim();
+    const trimmedEmail = profileEmail.trim().toLowerCase();
+    if (!trimmedName) {
+      setProfileError("Full name cannot be empty.");
+      return;
+    }
+    const emailChanged = trimmedEmail !== (user?.email ?? "").toLowerCase();
+    const passwordChanged = newPassword.trim().length > 0;
+    if ((emailChanged || passwordChanged) && !currentPassword) {
+      setProfileError("Please enter your current password to change email or password.");
+      return;
+    }
+    if (passwordChanged && newPassword.trim().length < 8) {
+      setProfileError("New password must be at least 8 characters.");
+      return;
+    }
+
+    setProfileSaving(true);
+    try {
+      const updatedUser = await authApi.updateProfile({
+        name: trimmedName,
+        ...(emailChanged ? { email: trimmedEmail } : {}),
+        ...(passwordChanged ? { new_password: newPassword.trim() } : {}),
+        ...(emailChanged || passwordChanged ? { current_password: currentPassword } : {}),
+      });
+      updateUser(updatedUser);
+      setCurrentPassword("");
+      setNewPassword("");
+      setEditingProfile(false);
+      setProfileSuccess("Profile updated successfully.");
+      setTimeout(() => setProfileSuccess(""), 4000);
+    } catch (err) {
+      setProfileError(err instanceof Error ? err.message : "Failed to update profile");
+    } finally {
+      setProfileSaving(false);
+    }
+  };
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
@@ -86,13 +145,12 @@ export default function SettingsView({ onThemeChange }: SettingsViewProps) {
     setError("");
 
     try {
-      const updated = await preferenceApi.update({
+      await preferenceApi.update({
         theme,
         default_task_view: defaultView,
         notifications_enabled: notificationsEnabled,
         timezone,
       });
-      setPreferences(updated);
       setSaveSuccess(true);
       setTimeout(() => setSaveSuccess(false), 3500);
     } catch (err) {
@@ -134,12 +192,34 @@ export default function SettingsView({ onThemeChange }: SettingsViewProps) {
       )}
 
       <form onSubmit={handleSave} className="settings-form">
-        {/* Section 1: User Profile Card */}
+        {/* Section 1: User Profile Card & Inline Edit */}
         <section className="settings-section">
-          <div className="settings-section-header">
-            <h3>User Account</h3>
-            <p>Your authenticated identity and system role</p>
+          <div className="settings-section-header settings-section-header-row">
+            <div>
+              <h3>User Account</h3>
+              <p>Your authenticated identity and system role</p>
+            </div>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => {
+                setEditingProfile((prev) => !prev);
+                setProfileError("");
+                setProfileSuccess("");
+                if (user) {
+                  setProfileName(user.name);
+                  setProfileEmail(user.email);
+                }
+                setCurrentPassword("");
+                setNewPassword("");
+              }}
+            >
+              {editingProfile ? "Cancel" : "Edit Profile"}
+            </button>
           </div>
+
+          {profileError && <div className="settings-alert-error">{profileError}</div>}
+          {profileSuccess && <div className="settings-alert-success">{profileSuccess}</div>}
 
           <div className="settings-profile-card">
             <div className="settings-profile-avatar">
@@ -158,6 +238,74 @@ export default function SettingsView({ onThemeChange }: SettingsViewProps) {
               </span>
             </div>
           </div>
+
+          {editingProfile && (
+            <div className="settings-profile-edit-box">
+              <div className="settings-profile-edit-grid">
+                <div className="settings-field-group">
+                  <label htmlFor="profile-name-input" className="field-label">
+                    Full Name
+                  </label>
+                  <input
+                    id="profile-name-input"
+                    type="text"
+                    className="settings-input"
+                    value={profileName}
+                    onChange={(e) => setProfileName(e.target.value)}
+                    maxLength={100}
+                  />
+                </div>
+                <div className="settings-field-group">
+                  <label htmlFor="profile-email-input" className="field-label">
+                    Email Address
+                  </label>
+                  <input
+                    id="profile-email-input"
+                    type="email"
+                    className="settings-input"
+                    value={profileEmail}
+                    onChange={(e) => setProfileEmail(e.target.value)}
+                  />
+                </div>
+                <div className="settings-field-group">
+                  <label htmlFor="profile-new-password" className="field-label">
+                    New Password <span className="field-hint">(Optional, min 8 chars)</span>
+                  </label>
+                  <input
+                    id="profile-new-password"
+                    type="password"
+                    className="settings-input"
+                    placeholder="Leave blank to keep current password"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                  />
+                </div>
+                <div className="settings-field-group">
+                  <label htmlFor="profile-current-password" className="field-label">
+                    Current Password <span className="field-hint">(Required for email/password changes)</span>
+                  </label>
+                  <input
+                    id="profile-current-password"
+                    type="password"
+                    className="settings-input"
+                    placeholder="Enter current password"
+                    value={currentPassword}
+                    onChange={(e) => setCurrentPassword(e.target.value)}
+                  />
+                </div>
+              </div>
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={handleProfileSave}
+                  disabled={profileSaving}
+                >
+                  {profileSaving ? "Saving Profile..." : "Save Profile"}
+                </button>
+              </div>
+            </div>
+          )}
         </section>
 
         {/* Section 2: Appearance & Dark Mode */}
@@ -304,6 +452,42 @@ export default function SettingsView({ onThemeChange }: SettingsViewProps) {
                 type="checkbox"
                 checked={notificationsEnabled}
                 onChange={(e) => setNotificationsEnabled(e.target.checked)}
+              />
+              <span className="slider round" />
+            </label>
+          </div>
+
+          <div className="settings-row-toggle">
+            <div className="toggle-text">
+              <span className="toggle-label">Open-Tab Browser Desktop Alerts</span>
+              <span className="toggle-sub">
+                Show native browser alerts when a Planova tab is open. Note: catch-up runs when you return to the app; closed-browser background push is not enabled on free-tier hosting.
+              </span>
+            </div>
+            <label className="switch">
+              <input
+                type="checkbox"
+                checked={browserAlertsEnabled}
+                onChange={async (e) => {
+                  const want = e.target.checked;
+                  if (want && typeof window !== "undefined" && "Notification" in window) {
+                    const perm = await window.Notification.requestPermission();
+                    if (perm === "granted") {
+                      localStorage.setItem("planova_browser_notif", "true");
+                      setBrowserAlertsEnabled(true);
+                      new window.Notification("Planova Alerts Enabled", {
+                        body: "You will receive desktop notifications when due reminders trigger while Planova is open.",
+                      });
+                    } else {
+                      localStorage.setItem("planova_browser_notif", "false");
+                      setBrowserAlertsEnabled(false);
+                      setError("Browser notification permission was denied.");
+                    }
+                  } else {
+                    localStorage.setItem("planova_browser_notif", "false");
+                    setBrowserAlertsEnabled(false);
+                  }
+                }}
               />
               <span className="slider round" />
             </label>

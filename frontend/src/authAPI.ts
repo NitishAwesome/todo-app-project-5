@@ -1,4 +1,4 @@
-import type { User, LoginRequest, RegisterRequest, TokenResponse } from "./types/auth";
+import type { User, LoginRequest, RegisterRequest, ProfileUpdateRequest, TokenResponse } from "./types/auth";
 
 const BASE_URL = import.meta.env.VITE_API_URL ?? "http://localhost:8000";
 const TOKEN_KEY = "planova_jwt_token";
@@ -86,6 +86,21 @@ export const authApi = {
       headers: {
         Authorization: `Bearer ${activeToken}`,
       },
+    });
+  },
+
+  updateProfile: async (data: ProfileUpdateRequest, token?: string): Promise<User> => {
+    const activeToken = token ?? getStoredToken();
+    if (!activeToken) {
+      throw new Error("No token provided");
+    }
+
+    return await authFetch<User>("/api/auth/me", {
+      method: "PATCH",
+      headers: {
+        Authorization: `Bearer ${activeToken}`,
+      },
+      body: JSON.stringify(data),
     });
   },
 };

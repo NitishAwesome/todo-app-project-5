@@ -13,6 +13,11 @@ from app.routes.notifications import router as notification_router
 from app.routes.activity_logs import router as activity_log_router
 from app.routes.preferences import router as preference_router
 from app.routes.team_tasks import router as team_task_router
+from app.routes.recurrences import router as recurrence_router
+from app.routes.trash import router as trash_router
+from app.routes.habits import router as habit_router
+from app.routes.bulk import router as bulk_router
+from app.routes.dependencies import router as dependency_router
 
 app = FastAPI(
     title="Planova Task Management API",
@@ -52,6 +57,9 @@ app.add_middleware(
 # Authentication APIs
 app.include_router(auth_router)
 
+# Phase 5: Bulk Task Actions (registered before /api/tasks/{task_id} routes)
+app.include_router(bulk_router)
+
 # Task and Category Core APIs
 app.include_router(task_router)
 app.include_router(category_router)
@@ -69,6 +77,18 @@ app.include_router(admin_router)
 
 # Enterprise Team Collaboration & Task Assignments
 app.include_router(team_task_router)
+
+# Phase 1: Recurring Tasks, History, Skip/Pause/Reschedule
+app.include_router(recurrence_router)
+
+# Phase 2: Trash and Restore
+app.include_router(trash_router)
+
+# Phase 3: Dedicated Habit Tracker
+app.include_router(habit_router)
+
+# Phase 6: Task Dependencies
+app.include_router(dependency_router)
 
 
 @app.get("/", tags=["default"])

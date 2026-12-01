@@ -1,4 +1,12 @@
+import { useState } from "react";
 import type { Task, TaskStatus } from "../types/task";
+import {
+  ChartBarIcon,
+  ForwardIcon,
+  LockClosedIcon,
+  PauseIcon,
+  RepeatIcon,
+} from "./Icons";
 
 const STATUS_LABELS: Record<TaskStatus, string> = {
   Pending: "Pending",
@@ -14,6 +22,11 @@ interface TaskCardProps {
   onStatusChange: (task: Task, status: TaskStatus) => void;
   onDelete: (task: Task) => void;
   onEdit: (task: Task) => void;
+  onViewHistory?: (task: Task) => void;
+  onSkipOccurrence?: (task: Task) => void;
+  onToggleSubtask?: (task: Task, subtaskId: number) => void;
+  selected?: boolean;
+  onToggleSelect?: (taskId: number) => void;
 }
 
 export default function TaskCard({
@@ -22,7 +35,13 @@ export default function TaskCard({
   onStatusChange,
   onDelete,
   onEdit,
+  onViewHistory,
+  onSkipOccurrence,
+  onToggleSubtask,
+  selected = false,
+  onToggleSelect,
 }: TaskCardProps) {
+  const [subtasksExpanded, setSubtasksExpanded] = useState(false);
   const isDone = task.status === "Completed";
   const categoryName = task.category_id ? categoriesMap[task.category_id] : null;
 
@@ -72,7 +91,19 @@ export default function TaskCard({
   };
 
   return (
-    <li className={`planova-task-card ${isDone ? "is-completed" : ""}`}>
+    <li className={`planova-task-card ${isDone ? "is-completed" : ""} ${selected ? "is-selected" : ""}`}>
+      {/* Phase 5: Bulk Selection Checkbox */}
+      {onToggleSelect && (
+        <input
+          type="checkbox"
+          className="bulk-select-checkbox"
+          checked={selected}
+          onChange={() => onToggleSelect(task.id)}
+          aria-label={`Select ${task.title}`}
+          title="Select for bulk action"
+        />
+      )}
+
       {/* Complete toggle checkbox button */}
       <button
         type="button"
@@ -98,6 +129,57 @@ export default function TaskCard({
           </h3>
 
           <div className="task-badges-row">
+            {/* Phase 6: Blocked Dependency Indicator */}
+            {task.is_blocked && (
+              <span
+                className="badge-pill"
+                style={{
+                  background: "rgba(239, 68, 68, 0.14)",
+                  color: "#dc2626",
+                  fontWeight: 700,
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "4px",
+                }}
+                title={task.blocked_reason || "Blocked by incomplete prerequisite tasks"}
+              >
+                <LockClosedIcon size={12} />
+                <span>Blocked</span>
+              </span>
+            )}
+
+            {/* Recurrence badge */}
+            {task.is_recurring && (
+              <span
+                className="badge-pill"
+                style={{
+                  background:
+                    task.recurrence_rule?.status === "paused"
+                      ? "rgba(245, 158, 11, 0.14)"
+                      : "rgba(79, 70, 229, 0.12)",
+                  color:
+                    task.recurrence_rule?.status === "paused" ? "#d97706" : "var(--primary, #4f46e5)",
+                  fontWeight: 700,
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "4px",
+                }}
+                title={task.recurrence_label || "Recurring task"}
+              >
+                {task.recurrence_rule?.status === "paused" ? (
+                  <>
+                    <PauseIcon size={12} />
+                    <span>Paused</span>
+                  </>
+                ) : (
+                  <>
+                    <RepeatIcon size={12} />
+                    <span>{task.recurrence_label || "Recurring"}</span>
+                  </>
+                )}
+              </span>
+            )}
+
             {/* Category badge */}
             {categoryName && (
               <span className="badge-pill badge-category" title={`Category: ${categoryName}`}>
@@ -143,11 +225,14 @@ export default function TaskCard({
 
         {/* Meta Line: Subtasks progress, due date, timestamps */}
         <div className="task-meta-line">
-          {/* Subtasks Progress */}
+          {/* Subtasks Progress (clickable to preview & complete steps) */}
           {totalSubtasks > 0 && (
-            <div
-              className={`task-subtasks-indicator ${completedSubtasks === totalSubtasks ? "all-done" : ""}`}
-              title={`${completedSubtasks} of ${totalSubtasks} subtasks completed (${subtasksPercent}%)`}
+            <button
+              type="button"
+              className={`task-subtasks-indicator clickable ${completedSubtasks === totalSubtasks ? "all-done" : ""} ${subtasksExpanded ? "expanded" : ""}`}
+              onClick={() => setSubtasksExpanded((prev) => !prev)}
+              aria-expanded={subtasksExpanded}
+              title={`${completedSubtasks} of ${totalSubtasks} subtasks completed (${subtasksPercent}%). Click to ${subtasksExpanded ? "hide" : "view & complete"} subtasks.`}
             >
               <svg fill="none" viewBox="0 0 24 24" strokeWidth="2.5" stroke="currentColor" className="subtask-check-icon">
                 <path strokeLinecap="round" strokeLinejoin="round" d="M9 12.75L11.25 15 15 9.75M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
@@ -161,7 +246,17 @@ export default function TaskCard({
                   style={{ width: `${subtasksPercent}%` }}
                 />
               </div>
-            </div>
+              <svg
+                fill="none"
+                viewBox="0 0 24 24"
+                strokeWidth="2.5"
+                stroke="currentColor"
+                className={`subtasks-chevron ${subtasksExpanded ? "open" : ""}`}
+                aria-hidden="true"
+              >
+                <path strokeLinecap="round" strokeLinejoin="round" d="M19.5 8.25l-7.5 7.5-7.5-7.5" />
+              </svg>
+            </button>
           )}
 
           {dueStatus && (
@@ -184,6 +279,27 @@ export default function TaskCard({
             Added {new Date(task.created_at).toLocaleDateString(undefined, { month: "short", day: "numeric" })}
           </span>
         </div>
+
+        {/* Expandable Inline Subtasks Preview & Quick-Toggle */}
+        {totalSubtasks > 0 && subtasksExpanded && (
+          <div className="subtasks-preview-section">
+            <ul className="subtasks-preview-list" aria-label={`Subtasks for ${task.title}`}>
+              {subtasks.map((st) => (
+                <li key={st.id} className={`subtask-mini-item ${st.is_completed ? "done" : ""}`}>
+                  <label className="subtask-mini-label">
+                    <input
+                      type="checkbox"
+                      checked={st.is_completed}
+                      onChange={() => onToggleSubtask?.(task, st.id)}
+                      disabled={!onToggleSubtask}
+                    />
+                    <span>{st.title}</span>
+                  </label>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
       </div>
 
       {/* Controls & Action Buttons */}
@@ -201,6 +317,37 @@ export default function TaskCard({
             </option>
           ))}
         </select>
+
+        {/* Phase 1: Recurring Task History & Quick Skip */}
+        {task.is_recurring && onViewHistory && (
+          <button
+            type="button"
+            className="action-icon-btn"
+            onClick={() => onViewHistory(task)}
+            title="View completion history, streaks, pause & reschedule"
+            aria-label={`History for ${task.title}`}
+          >
+            <ChartBarIcon size={16} />
+            <span className="btn-label">History</span>
+          </button>
+        )}
+
+        {task.is_recurring &&
+          onSkipOccurrence &&
+          task.active_occurrence &&
+          (task.active_occurrence.status === "Pending" ||
+            task.active_occurrence.status === "InProgress") && (
+            <button
+              type="button"
+              className="action-icon-btn"
+              onClick={() => onSkipOccurrence(task)}
+              title="Skip this occurrence"
+              aria-label={`Skip occurrence for ${task.title}`}
+            >
+              <ForwardIcon size={16} />
+              <span className="btn-label">Skip</span>
+            </button>
+          )}
 
         {/* Edit Button */}
         <button
