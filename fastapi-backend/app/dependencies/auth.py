@@ -50,6 +50,12 @@ def get_current_user(
             headers={"WWW-Authenticate": "Bearer"}
         )
 
+    if hasattr(user, "is_active") and user.is_active is False:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Account is deactivated. Please contact an administrator."
+        )
+
     return user
 
 

@@ -31,15 +31,16 @@ def get_admin_stats(
 ):
     """Retrieve system-wide aggregated statistics for the Planova Admin Dashboard."""
     total_users = db.query(User).count()
-    total_tasks = db.query(Task).count()
+    total_tasks = db.query(Task).filter(Task.deleted_at.is_(None)).count()
 
-    pending_tasks = db.query(Task).filter(Task.status == "Pending").count()
-    in_progress_tasks = db.query(Task).filter(Task.status == "InProgress").count()
-    completed_tasks = db.query(Task).filter(Task.status == "Completed").count()
+    pending_tasks = db.query(Task).filter(Task.deleted_at.is_(None), Task.status == "Pending").count()
+    in_progress_tasks = db.query(Task).filter(Task.deleted_at.is_(None), Task.status == "InProgress").count()
+    completed_tasks = db.query(Task).filter(Task.deleted_at.is_(None), Task.status == "Completed").count()
 
     # Overdue tasks: status != Completed and due_date < today
     today = date.today()
     overdue_tasks = db.query(Task).filter(
+        Task.deleted_at.is_(None),
         Task.status != "Completed",
         Task.due_date.isnot(None),
         Task.due_date < today
@@ -51,9 +52,9 @@ def get_admin_stats(
         else 0.0
     )
 
-    high_priority = db.query(Task).filter(Task.priority == "High").count()
-    med_priority = db.query(Task).filter(Task.priority == "Medium").count()
-    low_priority = db.query(Task).filter(Task.priority == "Low").count()
+    high_priority = db.query(Task).filter(Task.deleted_at.is_(None), Task.priority == "High").count()
+    med_priority = db.query(Task).filter(Task.deleted_at.is_(None), Task.priority == "Medium").count()
+    low_priority = db.query(Task).filter(Task.deleted_at.is_(None), Task.priority == "Low").count()
 
     return {
         "total_users": total_users,
@@ -104,9 +105,10 @@ def get_admin_users(
     # Calculate task counts for each user in the page
     items = []
     for u in users:
-        task_count = db.query(Task).filter(Task.user_id == u.id).count()
+        task_count = db.query(Task).filter(Task.user_id == u.id, Task.deleted_at.is_(None)).count()
         completed_count = db.query(Task).filter(
             Task.user_id == u.id,
+            Task.deleted_at.is_(None),
             Task.status == "Completed"
         ).count()
 
@@ -194,7 +196,7 @@ def get_all_tasks(
     admin: User = Depends(require_admin)
 ):
     """Retrieve paginated and searchable system-wide task list for administrators."""
-    query = db.query(Task, User).join(User, Task.user_id == User.id)
+    query = db.query(Task, User).join(User, Task.user_id == User.id).filter(Task.deleted_at.is_(None))
 
     if q and q.strip():
         search = f"%{q.strip()}%"

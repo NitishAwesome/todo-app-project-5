@@ -17,6 +17,13 @@ export interface RegisterRequest {
   password: string;
 }
 
+export interface ProfileUpdateRequest {
+  name?: string;
+  email?: string;
+  current_password?: string;
+  new_password?: string;
+}
+
 export interface TokenResponse {
   access_token: string;
   token_type: string;
@@ -30,5 +37,6 @@ export interface AuthContextType {
   isLoading: boolean;
   login: (credentials: LoginRequest) => Promise<void>;
   register: (data: RegisterRequest) => Promise<void>;
+  updateUser: (user: User) => void;
   logout: () => void;
 }

@@ -15,12 +15,32 @@ export default function NotificationBell({ onNotificationClick }: NotificationBe
   const [error, setError] = useState<string>("");
   const dropdownRef = useRef<HTMLDivElement>(null);
 
-  // Fetch notifications and unread count
+  // Fetch notifications and unread count (+ safe catch-up & open-tab browser alert)
   const fetchNotifications = useCallback(async () => {
     try {
       // First process any due reminders into notifications
       try {
-        await reminderApi.processDue();
+        const res = await reminderApi.processDue();
+        if (
+          res?.triggered_notifications &&
+          res.triggered_notifications.length > 0
+        ) {
+          window.dispatchEvent(
+            new CustomEvent("planova:notifications-updated", {
+              detail: res.triggered_notifications,
+            })
+          );
+          if (
+            typeof window !== "undefined" &&
+            "Notification" in window &&
+            window.Notification.permission === "granted" &&
+            localStorage.getItem("planova_browser_notif") === "true"
+          ) {
+            for (const item of res.triggered_notifications) {
+              new window.Notification(item.title, { body: item.message });
+            }
+          }
+        }
       } catch {
         // Non-blocking if reminder processing fails
       }
@@ -37,11 +57,27 @@ export default function NotificationBell({ onNotificationClick }: NotificationBe
     }
   }, []);
 
-  // Poll notifications periodically (every 45s) and on mount
+  // Poll notifications periodically (every 15s), on mount, window focus, visibility change, and reminder updates
   useEffect(() => {
     fetchNotifications();
-    const interval = setInterval(fetchNotifications, 45000);
-    return () => clearInterval(interval);
+    const interval = setInterval(fetchNotifications, 15000);
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === "visible") {
+        fetchNotifications();
+      }
+    };
+    const onRemindersChanged = () => {
+      fetchNotifications();
+    };
+    window.addEventListener("focus", onFocusOrVisible);
+    document.addEventListener("visibilitychange", onFocusOrVisible);
+    window.addEventListener("planova:reminders-changed", onRemindersChanged);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener("focus", onFocusOrVisible);
+      document.removeEventListener("visibilitychange", onFocusOrVisible);
+      window.removeEventListener("planova:reminders-changed", onRemindersChanged);
+    };
   }, [fetchNotifications]);
 
   // Close dropdown on outside click
@@ -91,6 +127,23 @@ export default function NotificationBell({ onNotificationClick }: NotificationBe
       setError(err instanceof Error ? err.message : "Failed to mark all as read");
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleSnoozeFromNotif = async (
+    notif: Notification,
+    minutes: number,
+    e: React.MouseEvent
+  ) => {
+    e.stopPropagation();
+    if (!notif.reminder_id) return;
+    try {
+      await reminderApi.snooze(notif.reminder_id, minutes);
+      if (!notif.is_read) {
+        await handleMarkRead(notif.id);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to snooze reminder");
     }
   };
 
@@ -221,6 +274,32 @@ export default function NotificationBell({ onNotificationClick }: NotificationBe
                       <span className="notif-item-time">{formatTimeAgo(notif.created_at)}</span>
                     </div>
                     <p className="notif-item-msg">{notif.message}</p>
+                    {notif.reminder_id && (
+                      <div
+                        style={{ display: "flex", gap: "5px", flexWrap: "wrap", marginTop: "6px" }}
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        {[5, 15, 30, 60].map((mins) => (
+                          <button
+                            key={mins}
+                            type="button"
+                            onClick={(e) => handleSnoozeFromNotif(notif, mins, e)}
+                            style={{
+                              padding: "2px 7px",
+                              fontSize: "0.7rem",
+                              fontWeight: 600,
+                              borderRadius: "6px",
+                              border: "1px solid var(--border, #cbd5e1)",
+                              background: "var(--surface, #ffffff)",
+                              color: "var(--text, #334155)",
+                              cursor: "pointer",
+                            }}
+                          >
+                            Snooze {mins === 60 ? "1h" : `${mins}m`}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
 
                   {!notif.is_read && (

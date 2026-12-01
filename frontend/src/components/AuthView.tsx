@@ -135,7 +135,7 @@ export default function AuthView({
 
         {/* Global Error Banner */}
         {errorMessage && (
-          <div className="auth-error-banner" role="alert">
+          <div className="auth-alert auth-alert-error auth-error-banner" role="alert">
             <svg fill="none" viewBox="0 0 24 24" strokeWidth="2" stroke="currentColor">
               <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m9-.75a9 9 0 11-18 0 9 9 0 0118 0zm-9 3.75h.008v.008H12v-.008z" />
             </svg>

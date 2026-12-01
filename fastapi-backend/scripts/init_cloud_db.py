@@ -246,6 +246,31 @@ def run_cloud_init():
                 "file": os.path.join(base_dir, "database/migrations/v3_team_collaboration.sql"),
                 "desc": "Team tasks, task assignments, assignment discussions, exact deadline times",
             },
+            {
+                "version": "v4_phase1_recurring_tasks",
+                "file": os.path.join(base_dir, "database/migrations/v4_phase1_recurring_tasks.sql"),
+                "desc": "Recurring tasks, occurrence instances, and independent per-occurrence subtask states",
+            },
+            {
+                "version": "v5_phase2_trash_restore",
+                "file": os.path.join(base_dir, "database/migrations/v5_phase2_trash_restore.sql"),
+                "desc": "Soft delete metadata (deleted_at, deleted_by, purge_after) for Trash and Restore",
+            },
+            {
+                "version": "v6_phase3_habit_tracker",
+                "file": os.path.join(base_dir, "database/migrations/v6_phase3_habit_tracker.sql"),
+                "desc": "Dedicated habits and habit_logs tables for habit tracking and streaks",
+            },
+            {
+                "version": "v7_phase4_improved_reminders",
+                "file": os.path.join(base_dir, "database/migrations/v7_phase4_improved_reminders.sql"),
+                "desc": "Multi-reminders, presets, snooze, recurring reminders, and notification deduplication",
+            },
+            {
+                "version": "v8_phase6_task_dependencies",
+                "file": os.path.join(base_dir, "database/migrations/v8_phase6_task_dependencies.sql"),
+                "desc": "Task dependency graph table with cycle prevention constraints",
+            },
         ]
 
         for stage in migration_stages:
@@ -334,6 +359,8 @@ def run_cloud_init():
         expected_tables = [
             "assignment_discussions",
             "categories",
+            "habit_logs",
+            "habits",
             "notifications",
             "reminders",
             "schema_migrations",
@@ -341,6 +368,10 @@ def run_cloud_init():
             "tags",
             "task_activity_logs",
             "task_assignments",
+            "task_dependencies",
+            "task_occurrence_subtask_states",
+            "task_occurrences",
+            "task_recurrence_rules",
             "task_tags",
             "tasks",
             "team_tasks",

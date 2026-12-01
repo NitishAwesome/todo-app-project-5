@@ -8,7 +8,7 @@ from sqlalchemy.exc import IntegrityError
 from fastapi import HTTPException, status
 
 from app.models.user import User
-from app.schemas.auth import UserRegister, UserLogin
+from app.schemas.auth import UserRegister, UserLogin, UserProfileUpdate
 
 load_dotenv()
 
@@ -141,3 +141,58 @@ def authenticate_user(db: Session, login_data: UserLogin) -> tuple[User, str]:
     }
     access_token = create_access_token(data=token_payload)
     return user, access_token
+
+
+def update_user_profile(db: Session, current_user: User, profile_data: UserProfileUpdate) -> User:
+    """Updates authenticated user's name, email, and/or password securely."""
+    if profile_data.name is not None:
+        clean_name = profile_data.name.strip()
+        if not clean_name:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Name cannot be empty."
+            )
+        current_user.name = clean_name
+
+    if profile_data.email is not None:
+        normalized_email = str(profile_data.email).lower().strip()
+        if normalized_email != current_user.email:
+            if not profile_data.current_password or not verify_password(
+                profile_data.current_password, current_user.password_hash
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Current password is required and must be valid to change your email."
+                )
+            existing = (
+                db.query(User)
+                .filter(User.email == normalized_email, User.id != current_user.id)
+                .first()
+            )
+            if existing:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Email is already registered by another account."
+                )
+            current_user.email = normalized_email
+
+    if profile_data.new_password is not None:
+        if not profile_data.current_password or not verify_password(
+            profile_data.current_password, current_user.password_hash
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Current password is required and must be valid to set a new password."
+            )
+        current_user.password_hash = hash_password(profile_data.new_password)
+
+    try:
+        db.commit()
+        db.refresh(current_user)
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Email is already registered by another account."
+        )
+    return current_user

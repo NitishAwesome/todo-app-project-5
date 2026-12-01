@@ -874,6 +874,125 @@
   color: #f8fafc;
 }
 
+/* ---------------- Phase 1: Recurrence Configurator ---------------- */
+.tfm-recurrence-box {
+  background: var(--surface-subtle, #f8fafc);
+  border: 1px solid var(--border, #e2e8f0);
+  border-radius: 12px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.tfm-weekday-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.tfm-weekday-pill {
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border, #cbd5e1);
+  background: var(--surface, #ffffff);
+  color: var(--text, #334155);
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.tfm-weekday-pill.active {
+  background: var(--primary, #4f46e5);
+  color: #ffffff;
+  border-color: var(--primary, #4f46e5);
+}
+
+.tfm-preview-box {
+  background: rgba(79, 70, 229, 0.06);
+  border: 1px dashed rgba(79, 70, 229, 0.3);
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tfm-preview-label {
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--primary, #4f46e5);
+}
+
+.tfm-preview-dates {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.tfm-preview-chip {
+  font-size: 0.74rem;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--surface, #ffffff);
+  border: 1px solid var(--border, #e2e8f0);
+  color: var(--text, #334155);
+}
+
+.tfm-scope-banner {
+  background: rgba(99, 102, 241, 0.08);
+  border: 1px solid rgba(99, 102, 241, 0.25);
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tfm-scope-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.tfm-scope-btn {
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border, #cbd5e1);
+  background: var(--surface, #ffffff);
+  color: var(--text, #334155);
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.tfm-scope-btn.active {
+  background: var(--primary, #4f46e5);
+  color: #ffffff;
+  border-color: var(--primary, #4f46e5);
+}
+
+[data-theme="dark"] .tfm-recurrence-box {
+  background: var(--surface-subtle, #0f172a);
+  border-color: var(--border, #334155);
+}
+
+[data-theme="dark"] .tfm-weekday-pill,
+[data-theme="dark"] .tfm-preview-chip,
+[data-theme="dark"] .tfm-scope-btn {
+  background: var(--surface, #1e293b);
+  border-color: var(--border, #334155);
+  color: #e2e8f0;
+}
+
+[data-theme="dark"] .tfm-weekday-pill.active,
+[data-theme="dark"] .tfm-scope-btn.active {
+  background: var(--primary, #6366f1);
+  color: #ffffff;
+  border-color: var(--primary, #6366f1);
+}
+
 /* Mobile Responsive */
 @media (max-width: 640px) {
   .tfm-overlay {

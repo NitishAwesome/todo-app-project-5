@@ -53,7 +53,7 @@ def get_task(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    task = task_service.get_task_by_id(
+    task = task_service.get_task_response_by_id(
         db, task_id, current_user.id
     )
 
@@ -81,6 +81,8 @@ def update_task(
         return task_service.update_task(
             db, task, task_data, current_user.id
         )
+    except task_service.DependencyBlockedError as blocked_err:
+        raise HTTPException(status_code=409, detail=str(blocked_err))
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error))
 
@@ -88,6 +90,8 @@ def update_task(
 @router.delete("/{task_id}")
 def delete_task(
     task_id: int,
+    scope: str = Query("series", pattern="^(series|occurrence)$"),
+    occurrence_id: int | None = Query(default=None),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
@@ -98,4 +102,7 @@ def delete_task(
     if not task:
         raise HTTPException(status_code=404, detail="Task not found.")
 
-    return task_service.delete_task(db, task)
+    try:
+        return task_service.delete_task(db, task, scope=scope, occurrence_id=occurrence_id)
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail=str(err))

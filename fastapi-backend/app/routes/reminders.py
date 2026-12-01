@@ -1,14 +1,17 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
-from datetime import datetime, timezone
 
-from app.dependencies.database import get_db
 from app.dependencies.auth import get_current_user
-from app.models.user import User
-from app.models.task import Task
+from app.dependencies.database import get_db
 from app.models.reminder import Reminder
-from app.models.notification import Notification
-from app.schemas.reminder import ReminderCreate, ReminderResponse
+from app.models.user import User
+from app.schemas.reminder import (
+    ReminderCreate,
+    ReminderResponse,
+    ReminderSnoozeRequest,
+    ReminderUpdate,
+)
+from app.services import reminder_service
 
 router = APIRouter(
     prefix="/api/reminders",
@@ -19,13 +22,19 @@ router = APIRouter(
 @router.get("/", response_model=list[ReminderResponse])
 def get_user_reminders(
     task_id: int | None = None,
+    habit_id: int | None = None,
+    include_cancelled: bool = Query(False),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    """Retrieve all reminders for the authenticated user, optionally filtered by task."""
+    """Retrieve reminders for the authenticated user, optionally filtered by task or habit."""
     query = db.query(Reminder).filter(Reminder.user_id == current_user.id)
-    if task_id:
+    if task_id is not None:
         query = query.filter(Reminder.task_id == task_id)
+    if habit_id is not None:
+        query = query.filter(Reminder.habit_id == habit_id)
+    if not include_cancelled:
+        query = query.filter(Reminder.status != "Cancelled")
     return query.order_by(Reminder.remind_at.asc()).all()
 
 
@@ -35,21 +44,45 @@ def create_reminder(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    """Schedule a task reminder. Remind_at is stored in UTC."""
-    task = db.query(Task).filter(Task.id == payload.task_id, Task.user_id == current_user.id).first()
-    if not task:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found.")
+    """Schedule a reminder using a deadline preset or custom datetime converted cleanly to UTC."""
+    try:
+        return reminder_service.create_reminder(db, payload, current_user.id)
+    except ValueError as err:
+        msg = str(err)
+        code = status.HTTP_404_NOT_FOUND if "not found" in msg.lower() else status.HTTP_400_BAD_REQUEST
+        raise HTTPException(status_code=code, detail=msg)
 
-    reminder = Reminder(
-        user_id=current_user.id,
-        task_id=payload.task_id,
-        remind_at=payload.remind_at,
-        status="Pending",
-    )
-    db.add(reminder)
-    db.commit()
-    db.refresh(reminder)
-    return reminder
+
+@router.patch("/{reminder_id}", response_model=ReminderResponse)
+def update_reminder(
+    reminder_id: int,
+    payload: ReminderUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Reschedule or cancel an existing reminder."""
+    try:
+        return reminder_service.update_reminder(db, reminder_id, current_user.id, payload)
+    except ValueError as err:
+        msg = str(err)
+        code = status.HTTP_404_NOT_FOUND if "not found" in msg.lower() else status.HTTP_400_BAD_REQUEST
+        raise HTTPException(status_code=code, detail=msg)
+
+
+@router.post("/{reminder_id}/snooze", response_model=ReminderResponse)
+def snooze_reminder(
+    reminder_id: int,
+    payload: ReminderSnoozeRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Snooze a reminder by 5, 15, 30, 60 minutes or custom duration."""
+    try:
+        return reminder_service.snooze_reminder(db, reminder_id, current_user.id, payload.minutes)
+    except ValueError as err:
+        msg = str(err)
+        code = status.HTTP_404_NOT_FOUND if "not found" in msg.lower() else status.HTTP_400_BAD_REQUEST
+        raise HTTPException(status_code=code, detail=msg)
 
 
 @router.delete("/{reminder_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -73,34 +106,5 @@ def process_due_reminders(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    """Checks pending reminders that have matured and generates in-app notifications."""
-    now = datetime.now()
-    due_reminders = (
-        db.query(Reminder, Task)
-        .join(Task, Reminder.task_id == Task.id)
-        .filter(
-            Reminder.user_id == current_user.id,
-            Reminder.status == "Pending",
-            Reminder.remind_at <= now,
-        )
-        .all()
-    )
-
-    created_notifications = []
-    for rem, task in due_reminders:
-        rem.status = "Triggered"
-        rem.triggered_at = now
-
-        notif = Notification(
-            user_id=current_user.id,
-            task_id=task.id,
-            type="reminder",
-            title=f"Reminder: {task.title}",
-            message=f"Task '{task.title}' deadline is approaching! Priority: {task.priority}.",
-            is_read=False,
-        )
-        db.add(notif)
-        created_notifications.append(notif)
-
-    db.commit()
-    return {"triggered_count": len(created_notifications)}
+    """Idempotently trigger due reminders in UTC and generate deduplicated notifications."""
+    return reminder_service.process_due_reminders(db, current_user.id)

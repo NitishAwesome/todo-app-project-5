@@ -45,9 +45,23 @@ export default function NotificationToast({ onNavigateToTask }: NotificationToas
 
     checkNewNotifications();
     const interval = setInterval(checkNewNotifications, 6000);
+    const onTriggeredNotifications = (e: Event) => {
+      const triggered = (e as CustomEvent<Notification[]>).detail;
+      if (Array.isArray(triggered) && triggered.length > 0) {
+        const fresh = triggered.filter((n) => !seenIdsRef.current.has(n.id));
+        if (fresh.length > 0) {
+          fresh.forEach((n) => seenIdsRef.current.add(n.id));
+          setActiveToasts((prev) => [...prev, ...fresh.slice(0, 2)]);
+        }
+      } else {
+        checkNewNotifications();
+      }
+    };
+    window.addEventListener("planova:notifications-updated", onTriggeredNotifications);
     return () => {
       isSubscribed = false;
       clearInterval(interval);
+      window.removeEventListener("planova:notifications-updated", onTriggeredNotifications);
     };
   }, []);
 

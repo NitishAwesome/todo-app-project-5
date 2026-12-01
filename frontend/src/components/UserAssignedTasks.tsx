@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from "react";
 import { teamApi } from "../teamAPI";
 import type { TaskAssignment, AssignmentDiscussion } from "../types/team";
+import { ExclamationTriangleIcon } from "./Icons";
 import "./UserAssignedTasks.css";
 
 interface UserAssignedTasksProps {
@@ -272,8 +273,18 @@ export default function UserAssignedTasks({ onTasksChanged }: UserAssignedTasksP
                 {(item.notes || item.blockers) && (
                   <div className="assigned-card-notes-preview">
                     {item.blockers && (
-                      <div style={{ color: "#dc2626", fontWeight: 600, marginBottom: "3px" }}>
-                        ⚠ Blocker: {item.blockers}
+                      <div
+                        style={{
+                          color: "#dc2626",
+                          fontWeight: 600,
+                          marginBottom: "3px",
+                          display: "flex",
+                          alignItems: "center",
+                          gap: "5px",
+                        }}
+                      >
+                        <ExclamationTriangleIcon size={13} />
+                        <span>Blocker: {item.blockers}</span>
                       </div>
                     )}
                     {item.notes && (

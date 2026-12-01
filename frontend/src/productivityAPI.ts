@@ -3,6 +3,7 @@ import type {
   Subtask,
   Tag,
   Reminder,
+  ReminderPreset,
   Notification,
   TaskActivityLog,
   UserPreference,
@@ -51,8 +52,9 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 }
 
 export const subtaskApi = {
-  getForTask: async (taskId: number): Promise<Subtask[]> => {
-    return await request<Subtask[]>(`/api/tasks/${taskId}/subtasks`);
+  getForTask: async (taskId: number, occurrenceId?: number): Promise<Subtask[]> => {
+    const query = occurrenceId ? `?occurrence_id=${occurrenceId}` : "";
+    return await request<Subtask[]>(`/api/tasks/${taskId}/subtasks${query}`);
   },
 
   create: async (taskId: number, title: string): Promise<Subtask> => {
@@ -62,19 +64,26 @@ export const subtaskApi = {
     });
   },
 
-  toggle: async (subtaskId: number): Promise<Subtask> => {
-    return await request<Subtask>(`/api/subtasks/${subtaskId}/toggle`, {
+  toggle: async (subtaskId: number, occurrenceId?: number): Promise<Subtask> => {
+    const query = occurrenceId ? `?occurrence_id=${occurrenceId}` : "";
+    return await request<Subtask>(`/api/subtasks/${subtaskId}/toggle${query}`, {
       method: "PATCH",
     });
   },
 
   update: async (
     subtaskId: number,
-    data: { title?: string; is_completed?: boolean; position?: number }
+    data: { title?: string; is_completed?: boolean; sort_order?: number; position?: number },
+    occurrenceId?: number
   ): Promise<Subtask> => {
-    return await request<Subtask>(`/api/subtasks/${subtaskId}`, {
+    const query = occurrenceId ? `?occurrence_id=${occurrenceId}` : "";
+    return await request<Subtask>(`/api/subtasks/${subtaskId}${query}`, {
       method: "PATCH",
-      body: JSON.stringify(data),
+      body: JSON.stringify({
+        title: data.title,
+        is_completed: data.is_completed,
+        sort_order: data.sort_order ?? data.position,
+      }),
     });
   },
 
@@ -126,14 +135,48 @@ export const tagApi = {
 };
 
 export const reminderApi = {
-  getAll: async (): Promise<Reminder[]> => {
-    return await request<Reminder[]>("/api/reminders/");
+  getAll: async (taskId?: number): Promise<Reminder[]> => {
+    const qs = taskId ? `?task_id=${taskId}` : "";
+    return await request<Reminder[]>(`/api/reminders/${qs}`);
   },
 
-  create: async (taskId: number, remindAt: string): Promise<Reminder> => {
+  create: async (
+    taskId: number,
+    remindAt: string,
+    options?: {
+      preset_type?: ReminderPreset;
+      occurrence_id?: number | null;
+      recurrence_enabled?: boolean;
+      timezone?: string;
+    }
+  ): Promise<Reminder> => {
     return await request<Reminder>("/api/reminders/", {
       method: "POST",
-      body: JSON.stringify({ task_id: taskId, remind_at: remindAt }),
+      body: JSON.stringify({
+        task_id: taskId,
+        remind_at: options?.preset_type && options.preset_type !== "custom" ? null : remindAt,
+        preset_type: options?.preset_type ?? "custom",
+        occurrence_id: options?.occurrence_id ?? null,
+        recurrence_enabled: options?.recurrence_enabled ?? false,
+        timezone: options?.timezone ?? (Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"),
+      }),
+    });
+  },
+
+  snooze: async (id: number, minutes: number): Promise<Reminder> => {
+    return await request<Reminder>(`/api/reminders/${id}/snooze`, {
+      method: "POST",
+      body: JSON.stringify({ minutes }),
+    });
+  },
+
+  update: async (
+    id: number,
+    payload: { remind_at?: string; status?: "Pending" | "Cancelled"; timezone?: string }
+  ): Promise<Reminder> => {
+    return await request<Reminder>(`/api/reminders/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
     });
   },
 
@@ -143,13 +186,16 @@ export const reminderApi = {
     });
   },
 
-  processDue: async (): Promise<{ processed: number; generated_notifications: number }> => {
-    return await request<{ processed: number; generated_notifications: number }>(
-      "/api/reminders/process-due",
-      {
-        method: "POST",
-      }
-    );
+  processDue: async (): Promise<{
+    triggered_count: number;
+    triggered_notifications?: Notification[];
+  }> => {
+    return await request<{
+      triggered_count: number;
+      triggered_notifications?: Notification[];
+    }>("/api/reminders/process-due", {
+      method: "POST",
+    });
   },
 };
 

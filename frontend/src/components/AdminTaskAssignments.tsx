@@ -3,6 +3,7 @@ import { teamApi } from "../teamAPI";
 import { adminApi } from "../adminAPI";
 import type { TeamTask, TeamAnalytics, TaskAssignment, AssignmentDiscussion } from "../types/team";
 import type { AdminUserItem } from "../types/admin";
+import { BoltIcon, CheckIcon, ClockIcon, ExclamationTriangleIcon } from "./Icons";
 import "./AdminTaskAssignments.css";
 
 export default function AdminTaskAssignments() {
@@ -58,7 +59,7 @@ export default function AdminTaskAssignments() {
   const [priority, setPriority] = useState<"Low" | "Medium" | "High">("Medium");
   const [dueDate, setDueDate] = useState("");
   const [dueTime, setDueTime] = useState("");
-  const [timezone, setTimezone] = useState(() => {
+  const [timezone] = useState(() => {
     try {
       return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
     } catch {
@@ -476,18 +477,22 @@ export default function AdminTaskAssignments() {
 
                 {/* Rollups bar */}
                 <div className="task-rollups-bar">
-                  <span className="rollup-pill completed">
-                    ✓ {task.completed_count} Done
+                  <span className="rollup-pill completed" style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                    <CheckIcon size={12} />
+                    <span>{task.completed_count} Done</span>
                   </span>
-                  <span className="rollup-pill in-progress">
-                    ⚡ {task.in_progress_count} In Progress
+                  <span className="rollup-pill in-progress" style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                    <BoltIcon size={12} />
+                    <span>{task.in_progress_count} In Progress</span>
                   </span>
-                  <span className="rollup-pill pending">
-                    ⏳ {task.pending_count} Pending
+                  <span className="rollup-pill pending" style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                    <ClockIcon size={12} />
+                    <span>{task.pending_count} Pending</span>
                   </span>
                   {hasOverdue && (
-                    <span className="rollup-pill overdue">
-                      ⚠ {task.overdue_count} Overdue
+                    <span className="rollup-pill overdue" style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                      <ExclamationTriangleIcon size={12} />
+                      <span>{task.overdue_count} Overdue</span>
                     </span>
                   )}
                 </div>
@@ -735,7 +740,7 @@ export default function AdminTaskAssignments() {
                                 <input
                                   type="checkbox"
                                   checked={isSelected}
-                                  onChange={() => {}} // handled by parent div
+                                  onChange={() => { }} // handled by parent div
                                   aria-label={`Select ${user.name}`}
                                 />
                                 <div className="user-picker-avatar">
@@ -1271,7 +1276,7 @@ export default function AdminTaskAssignments() {
                                 <input
                                   type="checkbox"
                                   checked={isSelected}
-                                  onChange={() => {}}
+                                  onChange={() => { }}
                                   aria-label={`Add ${user.name}`}
                                 />
                                 <div className="user-picker-avatar">

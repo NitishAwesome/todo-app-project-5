@@ -8,6 +8,13 @@ from app.models.notification import Notification
 from app.models.activity_log import TaskActivityLog
 from app.models.user_preference import UserPreference
 from app.models.team_task import TeamTask, TaskAssignment, AssignmentDiscussion
+from app.models.recurrence import (
+    TaskRecurrenceRule,
+    TaskOccurrence,
+    TaskOccurrenceSubtaskState,
+)
+from app.models.habit import Habit, HabitLog
+from app.models.dependency import TaskDependency
 
 __all__ = [
     "User",
@@ -23,4 +30,10 @@ __all__ = [
     "TeamTask",
     "TaskAssignment",
     "AssignmentDiscussion",
+    "TaskRecurrenceRule",
+    "TaskOccurrence",
+    "TaskOccurrenceSubtaskState",
+    "Habit",
+    "HabitLog",
+    "TaskDependency",
 ]

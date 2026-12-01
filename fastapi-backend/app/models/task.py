@@ -1,5 +1,5 @@
 from sqlalchemy import (
-    Column, Integer, String, Text, Date, Time, DateTime, TIMESTAMP,
+    Column, Integer, String, Text, Date, Time, DateTime, Boolean, TIMESTAMP,
     ForeignKey, ForeignKeyConstraint, Enum
 )
 from sqlalchemy.orm import relationship
@@ -39,6 +39,12 @@ class Task(Base):
     due_time = Column(Time, nullable=True)
     due_datetime = Column(DateTime, nullable=True)
     timezone = Column(String(50), default="UTC", nullable=False)
+    is_recurring = Column(Boolean, default=False, nullable=False)
+    series_root_id = Column(Integer, nullable=True)
+
+    deleted_at = Column(DateTime, nullable=True)
+    deleted_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    purge_after = Column(DateTime, nullable=True)
 
     created_at = Column(
         TIMESTAMP,
@@ -53,6 +59,13 @@ class Task(Base):
 
     subtasks = relationship("Subtask", cascade="all, delete-orphan", lazy="selectin")
     tags = relationship("Tag", secondary="task_tags", lazy="selectin")
+    recurrence_rule = relationship(
+        "TaskRecurrenceRule",
+        back_populates="task",
+        uselist=False,
+        cascade="all, delete-orphan",
+        lazy="selectin",
+    )
 
     __table_args__ = (
         ForeignKeyConstraint(

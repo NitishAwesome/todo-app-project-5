@@ -69,6 +69,11 @@ export function AuthProvider({ children }: AuthProviderProps) {
     setUser(loginResponse.user);
   };
 
+  // Update user in context after profile edit
+  const updateUser = useCallback((updatedUser: User) => {
+    setUser(updatedUser);
+  }, []);
+
   // Log out user and purge token from storage
   const logout = () => {
     removeStoredToken();
@@ -85,6 +90,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
         isLoading,
         login,
         register,
+        updateUser,
         logout,
       }}
     >
