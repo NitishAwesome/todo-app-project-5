@@ -1,0 +1,94 @@
+/* Scoped Planova Task 4 shared ReviewStatusBadge styles */
+
+.t004-review-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: var(--radius-full, 9999px);
+  font-family: var(--font-family, 'Plus Jakarta Sans', 'Inter', sans-serif);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  border: 1px solid transparent;
+  vertical-align: middle;
+}
+
+.t004-review-badge-icon {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  display: inline-block;
+}
+
+.t004-review-badge-label {
+  display: inline-block;
+}
+
+/* Not submitted (null) — neutral / muted */
+.t004-review-badge--not-submitted {
+  background-color: var(--surface-subtle, #f1f5f9);
+  color: var(--text-secondary, #475569);
+  border-color: var(--border, #e2e8f0);
+}
+
+/* Pending review — primary / indigo */
+.t004-review-badge--pending {
+  background-color: var(--primary-light, #eef2ff);
+  color: var(--primary-dark, #3730a3);
+  border-color: rgba(79, 70, 229, 0.25);
+}
+
+/* Approved — success */
+.t004-review-badge--approved {
+  background-color: var(--success-light, #ecfdf5);
+  color: var(--success-text, #065f46);
+  border-color: rgba(16, 185, 129, 0.28);
+}
+
+/* Changes requested — warning */
+.t004-review-badge--changes-requested {
+  background-color: var(--warning-light, #fffbeb);
+  color: var(--warning-text, #92400e);
+  border-color: rgba(245, 158, 11, 0.32);
+}
+
+/* Rejected — danger */
+.t004-review-badge--rejected {
+  background-color: var(--danger-light, #fef2f2);
+  color: var(--danger-text, #991b1b);
+  border-color: rgba(239, 68, 68, 0.28);
+}
+
+/* Dark theme adjustments maintaining >= 4.5:1 text/background contrast */
+[data-theme="dark"] .t004-review-badge--not-submitted {
+  background-color: var(--surface-subtle, #17223b);
+  color: var(--text-secondary, #cbd5e1);
+  border-color: var(--border, #23314f);
+}
+
+[data-theme="dark"] .t004-review-badge--pending {
+  background-color: var(--primary-light, rgba(99, 102, 241, 0.18));
+  color: #a5b4fc;
+  border-color: rgba(129, 140, 248, 0.38);
+}
+
+[data-theme="dark"] .t004-review-badge--approved {
+  background-color: var(--success-light, rgba(16, 185, 129, 0.16));
+  color: var(--success-text, #34d399);
+  border-color: rgba(52, 211, 153, 0.35);
+}
+
+[data-theme="dark"] .t004-review-badge--changes-requested {
+  background-color: var(--warning-light, rgba(245, 158, 11, 0.16));
+  color: var(--warning-text, #fbbf24);
+  border-color: rgba(251, 191, 36, 0.35);
+}
+
+[data-theme="dark"] .t004-review-badge--rejected {
+  background-color: var(--danger-light, rgba(239, 68, 68, 0.16));
+  color: var(--danger-text, #f87171);
+  border-color: rgba(248, 113, 113, 0.35);
+}
