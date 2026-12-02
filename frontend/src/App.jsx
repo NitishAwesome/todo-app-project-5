@@ -15,6 +15,7 @@ import UserAssignedTasks from "./components/UserAssignedTasks";
 import NotificationToast from "./components/NotificationToast";
 import SettingsView from "./components/SettingsView";
 import AuthView from "./components/AuthView";
+import AIPrioritizerView from "./components/AIPrioritizerView";
 import { taskApi } from "./taskAPI";
 import { teamApi } from "./teamAPI";
 import { preferenceApi } from "./productivityAPI";
@@ -38,6 +39,7 @@ function getInitialRoute() {
     hash === "#/app" ||
     hash.startsWith("#dashboard") ||
     hash.startsWith("#tasks") ||
+    hash.startsWith("#ai-prioritizer") ||
     hash.startsWith("#kanban") ||
     hash.startsWith("#calendar") ||
     hash.startsWith("#completed") ||
@@ -59,6 +61,7 @@ function AuthenticatedApp({ onNavigateHome }) {
   const [initialDueDate, setInitialDueDate] = useState(null);
   const [initialStatus, setInitialStatus] = useState("Pending");
   const [refreshKey, setRefreshKey] = useState(0);
+  const [focusedAssignmentId, setFocusedAssignmentId] = useState(null);
 
   // Apply saved theme immediately on mount
   useEffect(() => {
@@ -329,6 +332,19 @@ function AuthenticatedApp({ onNavigateHome }) {
         </>
       )}
 
+      {/* Tab: AI Smart Task Prioritizer (T-003) */}
+      {activeTab === "ai-prioritizer" && (
+        <AIPrioritizerView
+          key={`ai-${refreshKey}`}
+          onEditTask={handleEdit}
+          onOpenAssignedTask={(assignmentId) => {
+            setFocusedAssignmentId(assignmentId);
+            setActiveTab("assigned-to-me");
+          }}
+          onAddTask={() => handleAdd()}
+        />
+      )}
+
       {/* Tab 3: Kanban Board */}
       {activeTab === "kanban" && (
         <KanbanBoard
@@ -404,7 +420,11 @@ function AuthenticatedApp({ onNavigateHome }) {
 
       {/* Tab: Assigned to Me (Enterprise Team Collaboration) */}
       {activeTab === "assigned-to-me" && (
-        <UserAssignedTasks onTasksChanged={handleSaved} />
+        <UserAssignedTasks
+          onTasksChanged={handleSaved}
+          focusAssignmentId={focusedAssignmentId}
+          onFocusHandled={() => setFocusedAssignmentId(null)}
+        />
       )}
 
       {/* Tab 6: Settings & Preferences (Step 7) */}
@@ -416,6 +436,7 @@ function AuthenticatedApp({ onNavigateHome }) {
       <NotificationToast
         onNavigateToTask={(taskId, assignmentId) => {
           if (assignmentId) {
+            setFocusedAssignmentId(assignmentId);
             setActiveTab("assigned-to-me");
           } else if (taskId) {
             handleNotificationClick(taskId);

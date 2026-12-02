@@ -119,6 +119,11 @@
   border-left: 4px solid #10b981;
 }
 
+.assigned-card.is-focused {
+  border-color: var(--primary, #6366f1);
+  box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.25), 0 10px 20px -6px rgba(99, 102, 241, 0.25);
+}
+
 .assigned-card.is-inprogress {
   border-left: 4px solid #3b82f6;
 }

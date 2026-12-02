@@ -68,6 +68,8 @@ export default function Navbar({
         return "Completed Tasks";
       case "settings":
         return "Settings & Preferences";
+      case "ai-prioritizer":
+        return "AI Smart Task Prioritizer";
       case "tasks":
       default:
         return "My Tasks";

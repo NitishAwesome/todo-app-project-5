@@ -13,6 +13,7 @@ from app.routes.notifications import router as notification_router
 from app.routes.activity_logs import router as activity_log_router
 from app.routes.preferences import router as preference_router
 from app.routes.team_tasks import router as team_task_router
+from app.routes.ai import router as ai_router
 
 app = FastAPI(
     title="Planova Task Management API",
@@ -69,6 +70,9 @@ app.include_router(admin_router)
 
 # Enterprise Team Collaboration & Task Assignments
 app.include_router(team_task_router)
+
+# AI Smart Task Prioritizer (T-003)
+app.include_router(ai_router)
 
 
 @app.get("/", tags=["default"])

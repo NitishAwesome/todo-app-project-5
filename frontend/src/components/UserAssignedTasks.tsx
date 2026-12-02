@@ -5,9 +5,16 @@ import "./UserAssignedTasks.css";
 
 interface UserAssignedTasksProps {
   onTasksChanged?: () => void;
+  focusAssignmentId?: number | null;
+  onFocusHandled?: () => void;
 }
 
-export default function UserAssignedTasks({ onTasksChanged }: UserAssignedTasksProps) {
+export default function UserAssignedTasks({
+  onTasksChanged,
+  focusAssignmentId = null,
+  onFocusHandled,
+}: UserAssignedTasksProps) {
+  const [highlightedId, setHighlightedId] = useState<number | null>(null);
   const [assignments, setAssignments] = useState<TaskAssignment[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -53,6 +60,26 @@ export default function UserAssignedTasks({ onTasksChanged }: UserAssignedTasksP
   useEffect(() => {
     loadAssignments();
   }, [loadAssignments]);
+
+  useEffect(() => {
+    if (!loading && focusAssignmentId && assignments.some((a) => a.id === focusAssignmentId)) {
+      setHighlightedId(focusAssignmentId);
+      const timerScroll = window.setTimeout(() => {
+        const el = document.querySelector(`[data-assignment-id="${focusAssignmentId}"]`);
+        if (el) {
+          el.scrollIntoView({ behavior: "smooth", block: "center" });
+        }
+      }, 60);
+      const timerClear = window.setTimeout(() => {
+        setHighlightedId(null);
+      }, 4500);
+      onFocusHandled?.();
+      return () => {
+        window.clearTimeout(timerScroll);
+        window.clearTimeout(timerClear);
+      };
+    }
+  }, [loading, focusAssignmentId, assignments, onFocusHandled]);
 
   // Open Progress Modal
   const handleOpenProgressModal = (item: TaskAssignment) => {
@@ -233,7 +260,11 @@ export default function UserAssignedTasks({ onTasksChanged }: UserAssignedTasksP
               : "No deadline";
 
             return (
-              <div key={item.id} className={`assigned-card ${cardClass}`}>
+              <div
+                key={item.id}
+                data-assignment-id={item.id}
+                className={`assigned-card ${cardClass}${highlightedId === item.id ? " is-focused" : ""}`}
+              >
                 <div className="assigned-card-top">
                   <div>
                     <h4 className="assigned-card-title">{item.task_title}</h4>
