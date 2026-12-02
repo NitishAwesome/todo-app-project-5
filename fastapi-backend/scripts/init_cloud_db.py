@@ -271,6 +271,11 @@ def run_cloud_init():
                 "file": os.path.join(base_dir, "database/migrations/v8_phase6_task_dependencies.sql"),
                 "desc": "Task dependency graph table with cycle prevention constraints",
             },
+            {
+                "version": "v9_task_review_system",
+                "file": os.path.join(base_dir, "database/migrations/v9_task_review_system.sql"),
+                "desc": "T-004 task review submissions and feedback tables",
+            },
         ]
 
         for stage in migration_stages:
@@ -372,6 +377,8 @@ def run_cloud_init():
             "task_occurrence_subtask_states",
             "task_occurrences",
             "task_recurrence_rules",
+            "task_review_feedback",
+            "task_review_submissions",
             "task_tags",
             "tasks",
             "team_tasks",
@@ -390,7 +397,27 @@ def run_cloud_init():
             print(f"\n[ERROR] Missing required tables: {missing_tables}")
             sys.exit(1)
 
-        print("\n[SUCCESS] All 14 tables (13 application + 1 migration tracking) verified!")
+        print(f"\n[SUCCESS] All {len(expected_tables)} expected tables verified!")
+
+        # Verify T-004 review tables
+        trs_cols = [c[0] for c in db.execute(text("DESCRIBE task_review_submissions")).fetchall()]
+        print(f"\nChecking T-004 columns on 'task_review_submissions' ({len(trs_cols)} cols):")
+        for col in [
+            "id", "target_type", "target_id", "submitted_by", "submitter_name",
+            "assigned_admin_id", "title", "source_snapshot", "completion_notes",
+            "proof_url", "review_status", "attempt_number", "submitted_at",
+        ]:
+            present = col in trs_cols
+            print(f"  - task_review_submissions.{col:<18} [{'OK' if present else 'MISSING'}]")
+
+        trf_cols = [c[0] for c in db.execute(text("DESCRIBE task_review_feedback")).fetchall()]
+        print(f"\nChecking T-004 columns on 'task_review_feedback' ({len(trf_cols)} cols):")
+        for col in [
+            "id", "submission_id", "reviewed_by", "reviewer_name",
+            "decision", "comments", "reviewed_at",
+        ]:
+            present = col in trf_cols
+            print(f"  - task_review_feedback.{col:<18} [{'OK' if present else 'MISSING'}]")
 
         # Verify altered columns
         task_cols = [c[0] for c in db.execute(text("DESCRIBE tasks")).fetchall()]

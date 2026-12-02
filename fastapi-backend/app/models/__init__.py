@@ -15,6 +15,7 @@ from app.models.recurrence import (
 )
 from app.models.habit import Habit, HabitLog
 from app.models.dependency import TaskDependency
+from app.models.review import TaskReviewSubmission, TaskReviewFeedback
 
 __all__ = [
     "User",
@@ -36,4 +37,6 @@ __all__ = [
     "Habit",
     "HabitLog",
     "TaskDependency",
+    "TaskReviewSubmission",
+    "TaskReviewFeedback",
 ]
