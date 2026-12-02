@@ -1,13 +1,23 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { notificationApi, reminderApi } from "../productivityAPI";
 import type { Notification } from "../types/productivity";
+import {
+  isReviewNotificationType,
+  parseReviewNotificationDestination,
+} from "../utils/reviewNavigation";
 import "./NotificationBell.css";
 
 interface NotificationBellProps {
   onNotificationClick?: (task_id?: number | null) => void;
+  onReviewNotificationClick?: (notification: Notification) => void;
+  userRole?: string | null;
 }
 
-export default function NotificationBell({ onNotificationClick }: NotificationBellProps) {
+export default function NotificationBell({
+  onNotificationClick,
+  onReviewNotificationClick,
+  userRole,
+}: NotificationBellProps) {
   const [open, setOpen] = useState(false);
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [unreadCount, setUnreadCount] = useState<number>(0);
@@ -147,6 +157,44 @@ export default function NotificationBell({ onNotificationClick }: NotificationBe
     }
   };
 
+  const handleActivateNotification = (notif: Notification) => {
+    if (!notif.is_read) {
+      handleMarkRead(notif.id);
+    }
+
+    if (isReviewNotificationType(notif.type)) {
+      if (
+        onReviewNotificationClick &&
+        parseReviewNotificationDestination(notif, { userRole }) !== null
+      ) {
+        onReviewNotificationClick(notif);
+        setOpen(false);
+      }
+      return;
+    }
+
+    if (notif.task_id && onNotificationClick) {
+      onNotificationClick(notif.task_id);
+      setOpen(false);
+    }
+  };
+
+  const handleNotificationKeyDown = (
+    notif: Notification,
+    e: React.KeyboardEvent<HTMLDivElement>
+  ) => {
+    if (
+      e.target !== e.currentTarget &&
+      (e.target as HTMLElement).closest("button")
+    ) {
+      return;
+    }
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      handleActivateNotification(notif);
+    }
+  };
+
   // Format relative time
   const formatTimeAgo = (dateStr: string) => {
     try {
@@ -234,15 +282,8 @@ export default function NotificationBell({ onNotificationClick }: NotificationBe
                 <div
                   key={notif.id}
                   className={`notif-item ${notif.is_read ? "is-read" : "is-unread"}`}
-                  onClick={() => {
-                    if (!notif.is_read) {
-                      handleMarkRead(notif.id);
-                    }
-                    if (notif.task_id && onNotificationClick) {
-                      onNotificationClick(notif.task_id);
-                      setOpen(false);
-                    }
-                  }}
+                  onClick={() => handleActivateNotification(notif)}
+                  onKeyDown={(e) => handleNotificationKeyDown(notif, e)}
                   role="button"
                   tabIndex={0}
                 >
@@ -257,6 +298,30 @@ export default function NotificationBell({ onNotificationClick }: NotificationBe
                       <span className="notif-type-icon due" style={{ display: "inline-flex", alignItems: "center" }}>
                         <svg fill="none" viewBox="0 0 24 24" strokeWidth="2" stroke="currentColor" style={{ width: "18px", height: "18px", color: "#d97706" }}>
                           <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z" />
+                        </svg>
+                      </span>
+                    ) : notif.type === "review_submitted" ? (
+                      <span className="notif-type-icon review" style={{ display: "inline-flex", alignItems: "center" }}>
+                        <svg fill="none" viewBox="0 0 24 24" strokeWidth="2" stroke="currentColor" style={{ width: "18px", height: "18px", color: "var(--primary, #4f46e5)" }}>
+                          <path strokeLinecap="round" strokeLinejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+                        </svg>
+                      </span>
+                    ) : notif.type === "review_approved" ? (
+                      <span className="notif-type-icon review-approved" style={{ display: "inline-flex", alignItems: "center" }}>
+                        <svg fill="none" viewBox="0 0 24 24" strokeWidth="2" stroke="currentColor" style={{ width: "18px", height: "18px", color: "var(--success-text, #065f46)" }}>
+                          <path strokeLinecap="round" strokeLinejoin="round" d="M9 12.75L11.25 15 15 9.75M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                        </svg>
+                      </span>
+                    ) : notif.type === "review_changes_requested" ? (
+                      <span className="notif-type-icon review-changes" style={{ display: "inline-flex", alignItems: "center" }}>
+                        <svg fill="none" viewBox="0 0 24 24" strokeWidth="2" stroke="currentColor" style={{ width: "18px", height: "18px", color: "var(--warning-text, #92400e)" }}>
+                          <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m9-.75a9 9 0 11-18 0 9 9 0 0118 0zm-9 3.75h.008v.008H12v-.008z" />
+                        </svg>
+                      </span>
+                    ) : notif.type === "review_rejected" ? (
+                      <span className="notif-type-icon review-rejected" style={{ display: "inline-flex", alignItems: "center" }}>
+                        <svg fill="none" viewBox="0 0 24 24" strokeWidth="2" stroke="currentColor" style={{ width: "18px", height: "18px", color: "var(--danger-text, #991b1b)" }}>
+                          <path strokeLinecap="round" strokeLinejoin="round" d="M9.75 9.75l4.5 4.5m0-4.5l-4.5 4.5M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
                         </svg>
                       </span>
                     ) : (
