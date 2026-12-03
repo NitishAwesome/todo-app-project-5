@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from "react";
+import { getStoredToken } from "../authAPI";
 import { notificationApi } from "../productivityAPI";
 import type { Notification } from "../types/productivity";
 import {
@@ -11,25 +12,42 @@ interface NotificationToastProps {
   onNavigateToTask?: (taskId?: number | null, assignmentId?: number | null) => void;
   onReviewNotificationClick?: (notification: Notification) => void;
   userRole?: string | null;
+  accountKey?: string | number | null;
 }
 
 export default function NotificationToast({
   onNavigateToTask,
   onReviewNotificationClick,
   userRole,
+  accountKey,
 }: NotificationToastProps) {
+  const storedToken = getStoredToken();
+  const toastScope = `${accountKey === undefined || accountKey === null ? "" : String(accountKey)}::${userRole ?? ""}::${storedToken ?? ""}`;
   const [activeToasts, setActiveToasts] = useState<Notification[]>([]);
   const seenIdsRef = useRef<Set<number>>(new Set());
   const isInitialMount = useRef(true);
+  const toastEpochRef = useRef(0);
+
+  // Reset active toasts and seen tracking on account switch or logout
+  useEffect(() => {
+    toastEpochRef.current += 1;
+    seenIdsRef.current.clear();
+    isInitialMount.current = true;
+    setActiveToasts([]);
+  }, [toastScope]);
 
   // Poll notifications
   useEffect(() => {
+    if (accountKey === null) {
+      return;
+    }
     let isSubscribed = true;
+    const activeEpoch = toastEpochRef.current;
 
     const checkNewNotifications = async () => {
       try {
         const notifications = await notificationApi.getAll();
-        if (!isSubscribed) return;
+        if (!isSubscribed || toastEpochRef.current !== activeEpoch) return;
 
         // On first mount, mark all current notifications as already seen so we don't spam toasts
         if (isInitialMount.current) {
@@ -56,6 +74,7 @@ export default function NotificationToast({
     checkNewNotifications();
     const interval = setInterval(checkNewNotifications, 6000);
     const onTriggeredNotifications = (e: Event) => {
+      if (!isSubscribed || toastEpochRef.current !== activeEpoch) return;
       const triggered = (e as CustomEvent<Notification[]>).detail;
       if (Array.isArray(triggered) && triggered.length > 0) {
         const fresh = triggered.filter((n) => !seenIdsRef.current.has(n.id));
@@ -73,7 +92,7 @@ export default function NotificationToast({
       clearInterval(interval);
       window.removeEventListener("planova:notifications-updated", onTriggeredNotifications);
     };
-  }, []);
+  }, [toastScope, accountKey]);
 
   // Auto-dismiss toasts after 6 seconds
   useEffect(() => {

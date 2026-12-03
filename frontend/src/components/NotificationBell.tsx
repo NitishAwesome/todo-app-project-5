@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from "react";
+import { getStoredToken } from "../authAPI";
 import { notificationApi, reminderApi } from "../productivityAPI";
 import type { Notification } from "../types/productivity";
 import {
@@ -11,26 +12,45 @@ interface NotificationBellProps {
   onNotificationClick?: (task_id?: number | null) => void;
   onReviewNotificationClick?: (notification: Notification) => void;
   userRole?: string | null;
+  accountKey?: string | number | null;
 }
 
 export default function NotificationBell({
   onNotificationClick,
   onReviewNotificationClick,
   userRole,
+  accountKey,
 }: NotificationBellProps) {
+  const storedToken = getStoredToken();
+  const notifScope = `${accountKey === undefined || accountKey === null ? "" : String(accountKey)}::${userRole ?? ""}::${storedToken ?? ""}`;
   const [open, setOpen] = useState(false);
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [unreadCount, setUnreadCount] = useState<number>(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string>("");
   const dropdownRef = useRef<HTMLDivElement>(null);
+  const fetchEpochRef = useRef(0);
+
+  // Clear cached notifications and close panel cleanly on account switch or logout
+  useEffect(() => {
+    fetchEpochRef.current += 1;
+    setOpen(false);
+    setNotifications([]);
+    setUnreadCount(0);
+    setError("");
+  }, [notifScope]);
 
   // Fetch notifications and unread count (+ safe catch-up & open-tab browser alert)
   const fetchNotifications = useCallback(async () => {
+    if (accountKey === null) {
+      return;
+    }
+    const requestEpoch = fetchEpochRef.current;
     try {
       // First process any due reminders into notifications
       try {
         const res = await reminderApi.processDue();
+        if (fetchEpochRef.current !== requestEpoch) return;
         if (
           res?.triggered_notifications &&
           res.triggered_notifications.length > 0
@@ -59,13 +79,15 @@ export default function NotificationBell({
         notificationApi.getAll(),
         notificationApi.getUnreadCount(),
       ]);
+      if (fetchEpochRef.current !== requestEpoch) return;
       setNotifications(items);
       setUnreadCount(count);
       setError("");
     } catch (err) {
+      if (fetchEpochRef.current !== requestEpoch) return;
       console.error("Failed to load notifications:", err);
     }
-  }, []);
+  }, [accountKey]);
 
   // Poll notifications periodically (every 15s), on mount, window focus, visibility change, and reminder updates
   useEffect(() => {

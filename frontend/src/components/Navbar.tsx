@@ -144,6 +144,7 @@ export default function Navbar({
           onNotificationClick={onNotificationClick}
           onReviewNotificationClick={onReviewNotificationClick}
           userRole={user?.role}
+          accountKey={user?.id ?? null}
         />
 
         <div className="navbar-divider" aria-hidden="true" />
