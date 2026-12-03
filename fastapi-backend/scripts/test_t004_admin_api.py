@@ -5,22 +5,26 @@ Runs strictly against a temporary FastAPI test application (never mutating main.
 and isolated test fixtures (never touching TiDB Cloud or existing local user data).
 
 Execution modes:
-1. Full ORM / DB Suite (when Sarthak's `app.models.review` models are present):
-   - Uses isolated real MySQL test DB ONLY when explicitly configured with v9 tables
-     via `.env.test` (and `RUN_MYSQL_T004_TESTS=1`), including real MySQL multi-connection
-     `SELECT ... FOR UPDATE` row-locking concurrency testing.
-   - Otherwise uses an isolated temporary SQLite database built strictly from Sarthak's
-     real SQLAlchemy models (`TaskReviewSubmission`, `TaskReviewFeedback`, `User`,
-     `Notification`), running all 45 API, authorization, history, transaction, rollback,
-     and error-mapping test cases, plus simulated deadlock/unique-conflict concurrency
-     verification while accurately marking live MySQL FOR UPDATE lock testing as blocked
-     until MySQL v9 migration is available.
-2. Pre-Merge Contract / Validation Mode (when `app.models.review` is not yet merged
+1. Dedicated Disposable MySQL Mode (`RUN_MYSQL_T004_TESTS=1`):
+   - Requires `fastapi-backend/.env.test` explicitly opted into T-004 testing via
+     `T004_DISPOSABLE_TEST_DB=1`, localhost-only MySQL (`localhost` / `127.0.0.1`,
+     non-4000 port), dedicated DB name (`planova_t004_*_test` or `todo_app_t004_test`),
+     distinct from `.env` (never TiDB Cloud, production, dev `todo_app`, or shared DBs),
+     v9 tables present, and zero unrelated pre-existing rows.
+   - Fails explicitly instead of silently falling back to SQLite when requested
+     configuration is invalid, unsafe, or unavailable.
+   - Runs real InnoDB multi-connection `SELECT ... FOR UPDATE` row-lock concurrency tests.
+2. Isolated Temporary SQLite WAL ORM Mode (default when `RUN_MYSQL_T004_TESTS` unset and
+   `app.models.review` is present):
+   - Builds an ephemeral SQLite WAL DB strictly from Sarthak's SQLAlchemy models inside a
+     temporary directory, testing all API, authorization, history, transaction, rollback,
+     fixture-scoped cleanup, and simulated concurrency/retry/error paths while explicitly
+     identifying SQLite verification vs blocked live MySQL `SELECT ... FOR UPDATE`.
+3. Pre-Merge Contract / Validation Mode (when `app.models.review` is not yet merged
    into `develop/task-004`):
-   - Verifies router imports, all 5 OpenAPI routes, DTO/schema compatibility with
-     `frontend/src/types/review.ts`, auth (401/403), 422 validations, and service-level
-     authorization/transaction logic using isolated mock queries, while clearly marking
-     real ORM persistence scenarios as blocked pending `feature/t004-database`.
+   - Verifies router imports, all 5 OpenAPI routes, DTO/schema compatibility, auth (401),
+     422 validations, and database isolation safety guards while cleanly skipping DB-backed
+     ORM tests as blocked pending `feature/t004-database`.
 """
 
 from __future__ import annotations
@@ -38,7 +42,7 @@ import unittest
 from unittest.mock import patch
 from urllib.parse import unquote, urlsplit
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.dialects.mysql import DATETIME as MYSQL_DATETIME
 from sqlalchemy.exc import IntegrityError, OperationalError
@@ -191,37 +195,133 @@ def _make_auth_header(user_id: int, role: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
+_DEDICATED_T004_DB_NAME_RE = re.compile(r"^(?:planova_t004_[a-z0-9_]*test|todo_app_t004_test)$")
+_FIXTURE_EMAIL_DOMAIN = "@planova-t004.test"
+_REQUIRED_T004_TABLES = {
+    "task_review_submissions",
+    "task_review_feedback",
+    "users",
+    "tasks",
+    "team_tasks",
+    "task_assignments",
+    "notifications",
+}
+
+
+def _validate_mysql_test_config(
+    cfg: dict[str, str | None],
+    main_cfg: dict[str, str | None] | None = None,
+) -> tuple[str, int, str]:
+    """Validate that MySQL config targets an explicitly dedicated local disposable T-004 DB."""
+    if (cfg.get("T004_DISPOSABLE_TEST_DB") or "").strip() != "1":
+        raise RuntimeError(
+            "BLOCKED_MYSQL_T004: .env.test must set T004_DISPOSABLE_TEST_DB=1 to confirm an isolated disposable test database."
+        )
+
+    host = (cfg.get("DB_HOST") or "").strip().lower()
+    if "tidb" in host or host not in ("localhost", "127.0.0.1"):
+        raise RuntimeError(
+            f"BLOCKED_MYSQL_T004: Refusing non-local or cloud database host '{host or '<empty>'}' (localhost/127.0.0.1 required)."
+        )
+
+    raw_port = (cfg.get("DB_PORT") or "3306").strip()
+    try:
+        port = int(raw_port)
+    except ValueError as exc:
+        raise RuntimeError(f"BLOCKED_MYSQL_T004: Invalid DB_PORT '{raw_port}'.") from exc
+    if port == 4000:
+        raise RuntimeError("BLOCKED_MYSQL_T004: Refusing TiDB Cloud default port 4000.")
+
+    db_ssl = (cfg.get("DB_SSL") or "").strip().lower()
+    if db_ssl in ("true", "1", "yes"):
+        raise RuntimeError("BLOCKED_MYSQL_T004: Refusing TLS cloud-style MySQL configuration in disposable T-004 suite.")
+
+    db_name = (cfg.get("DB_NAME") or "").strip()
+    if not _DEDICATED_T004_DB_NAME_RE.fullmatch(db_name):
+        raise RuntimeError(
+            "BLOCKED_MYSQL_T004: Refusing database name "
+            f"'{db_name or '<empty>'}'; expected dedicated 'planova_t004_*test' or 'todo_app_t004_test'."
+        )
+
+    if main_cfg:
+        main_host = (main_cfg.get("DB_HOST") or "").strip().lower()
+        main_db = (main_cfg.get("DB_NAME") or "").strip().lower()
+        if main_db and db_name.lower() == main_db and host == main_host:
+            raise RuntimeError(
+                f"BLOCKED_MYSQL_T004: .env.test targets the active development database '{db_name}' configured in .env."
+            )
+
+    return host, port, db_name
+
+
 def _try_setup_mysql_test_sessionmaker():
     """
-    Use isolated local MySQL test DB ONLY when `.env.test` explicitly enables it
-    and Sarthak's v9 tables already exist there. Never targets TiDB Cloud.
+    Configure an explicitly dedicated disposable local MySQL test database ONLY when
+    RUN_MYSQL_T004_TESTS=1. Raises RuntimeError rather than silently falling back to SQLite
+    if MySQL verification was explicitly requested but config is invalid or unavailable.
     """
+    raw_flag = os.getenv("RUN_MYSQL_T004_TESTS")
+    if raw_flag is None or raw_flag.strip() in ("", "0", "false", "False"):
+        return None, "RUN_MYSQL_T004_TESTS=1 not requested (running isolated SQLite WAL ORM mode)"
+
+    if raw_flag.strip() != "1":
+        raise RuntimeError(
+            f"BLOCKED_MYSQL_T004: Invalid RUN_MYSQL_T004_TESTS={raw_flag!r}; set '1' to enable dedicated MySQL verification."
+        )
+
     env_test_path = os.path.join(BASE_BACKEND, ".env.test")
-    if os.getenv("RUN_MYSQL_T004_TESTS") != "1" or not os.path.exists(env_test_path):
-        return None, "isolated MySQL .env.test + RUN_MYSQL_T004_TESTS=1 not configured"
+    if not os.path.exists(env_test_path):
+        raise RuntimeError(
+            "BLOCKED_MYSQL_T004: RUN_MYSQL_T004_TESTS=1 was explicitly requested, but fastapi-backend/.env.test does not exist."
+        )
 
     from dotenv import dotenv_values
     from sqlalchemy import URL
 
     cfg = dotenv_values(env_test_path)
-    host = (cfg.get("DB_HOST") or "").strip()
-    db_name = (cfg.get("DB_NAME") or "").strip()
-    if host not in ("localhost", "127.0.0.1") or not db_name.endswith("_test"):
-        return None, "refusing non-local or non-test database in .env.test"
+    env_main_path = os.path.join(BASE_BACKEND, ".env")
+    main_cfg = dotenv_values(env_main_path) if os.path.exists(env_main_path) else None
+    host, port, db_name = _validate_mysql_test_config(cfg, main_cfg)
 
     url = URL.create(
         drivername="mysql+pymysql",
         username=cfg.get("DB_USER"),
         password=cfg.get("DB_PASSWORD"),
         host=host,
-        port=int(cfg.get("DB_PORT") or "3306"),
+        port=port,
         database=db_name,
     )
-    eng = create_engine(url, pool_pre_ping=True)
-    insp = inspect(eng)
-    if not {"task_review_submissions", "task_review_feedback"}.issubset(set(insp.get_table_names())):
+    eng = create_engine(url, pool_pre_ping=True, pool_size=4, max_overflow=4, pool_timeout=15)
+    try:
+        insp = inspect(eng)
+        existing_tables = set(insp.get_table_names())
+        missing = sorted(_REQUIRED_T004_TABLES - existing_tables)
+        if missing:
+            raise RuntimeError(
+                f"BLOCKED_MYSQL_T004: Database '{db_name}' is missing required T-004 tables: {missing}"
+            )
+
+        with eng.connect() as conn:
+            unrelated_users = int(
+                conn.execute(
+                    text("SELECT COUNT(*) FROM users WHERE email NOT LIKE :domain"),
+                    {"domain": f"%{_FIXTURE_EMAIL_DOMAIN}"},
+                ).scalar()
+                or 0
+            )
+            if unrelated_users > 0:
+                raise RuntimeError(
+                    f"BLOCKED_MYSQL_T004: Refusing cleanup; '{db_name}' contains {unrelated_users} non-T004 user record(s)."
+                )
+            for table_name in ("tasks", "team_tasks", "task_assignments", "task_review_submissions", "task_review_feedback"):
+                row_count = int(conn.execute(text(f"SELECT COUNT(*) FROM {table_name}")).scalar() or 0)
+                if row_count > 0:
+                    raise RuntimeError(
+                        f"BLOCKED_MYSQL_T004: Refusing non-empty table '{table_name}' ({row_count} rows) in '{db_name}'; provision a clean disposable DB."
+                    )
+    except Exception:
         eng.dispose()
-        return None, f"v9 review tables not present on {db_name}"
+        raise
 
     return (eng, sessionmaker(bind=eng, autocommit=False, autoflush=False)), None
 
@@ -369,12 +469,48 @@ class TestContractAndOpenAPI(unittest.TestCase):
             self.app.dependency_overrides.clear()
 
 
+class TestDatabaseIsolationSafeguards(unittest.TestCase):
+    """Verify strict safeguards blocking TiDB Cloud, dev DBs, shared _test DBs, and silent fallback."""
+
+    def test_rejects_tidb_cloud_and_dev_databases(self) -> None:
+        base_main = {"DB_HOST": "gateway01.prod.aws.tidbcloud.com", "DB_NAME": "todo_app"}
+
+        for unsafe_cfg in (
+            {"DB_HOST": "localhost", "DB_PORT": "3306", "DB_NAME": "todo_app_t004_test"},  # missing T004_DISPOSABLE_TEST_DB=1
+            {"T004_DISPOSABLE_TEST_DB": "1", "DB_HOST": "gateway01.aws.tidbcloud.com", "DB_PORT": "4000", "DB_NAME": "todo_app_t004_test"},
+            {"T004_DISPOSABLE_TEST_DB": "1", "DB_HOST": "localhost", "DB_PORT": "4000", "DB_NAME": "todo_app_t004_test"},
+            {"T004_DISPOSABLE_TEST_DB": "1", "DB_HOST": "localhost", "DB_PORT": "3306", "DB_SSL": "true", "DB_NAME": "todo_app_t004_test"},
+            {"T004_DISPOSABLE_TEST_DB": "1", "DB_HOST": "localhost", "DB_PORT": "3306", "DB_NAME": "todo_app"},
+            {"T004_DISPOSABLE_TEST_DB": "1", "DB_HOST": "localhost", "DB_PORT": "3306", "DB_NAME": "teammate_shared_test"},
+        ):
+            with self.assertRaises(RuntimeError):
+                _validate_mysql_test_config(unsafe_cfg, base_main)
+
+        host, port, name = _validate_mysql_test_config(
+            {
+                "T004_DISPOSABLE_TEST_DB": "1",
+                "DB_HOST": "127.0.0.1",
+                "DB_PORT": "3306",
+                "DB_NAME": "planova_t004_ci_test",
+            },
+            base_main,
+        )
+        self.assertEqual((host, port, name), ("127.0.0.1", 3306, "planova_t004_ci_test"))
+
+    def test_explicit_mysql_request_never_silently_falls_back_to_sqlite(self) -> None:
+        with patch.dict(os.environ, {"RUN_MYSQL_T004_TESTS": "1"}):
+            with patch("os.path.exists", return_value=False):
+                with self.assertRaises(RuntimeError) as ctx:
+                    _try_setup_mysql_test_sessionmaker()
+                self.assertIn("BLOCKED_MYSQL_T004", str(ctx.exception))
+
+
 @unittest.skipUnless(
     HAS_REVIEW_MODELS,
     "BLOCKED: app.models.review (Sarthak feature/t004-database PR) is not yet merged into develop/task-004",
 )
 class TestAdminReviewsDatabaseBacked(unittest.TestCase):
-    """Full database-backed suite covering all 45 scenarios against TaskReviewSubmission/TaskReviewFeedback."""
+    """Full database-backed suite covering all 46 scenarios against TaskReviewSubmission/TaskReviewFeedback."""
 
     backend_mode: str = "sqlite"
     temp_dir: tempfile.TemporaryDirectory[str] | None = None
@@ -417,6 +553,12 @@ class TestAdminReviewsDatabaseBacked(unittest.TestCase):
 
     def setUp(self) -> None:
         assert self.SessionTesting is not None
+        self._fixture_user_ids: list[int] = []
+        self._fixture_submission_ids: list[int] = []
+        self._fixture_task_ids: list[int] = []
+        self._fixture_team_task_ids: list[int] = []
+        self._fixture_assignment_ids: list[int] = []
+
         self.app = build_test_app()
 
         def override_get_db():
@@ -428,40 +570,129 @@ class TestAdminReviewsDatabaseBacked(unittest.TestCase):
 
         self.app.dependency_overrides[session_get_db] = override_get_db
         self.client = ASGITestClient(self.app)
-        self._clean_database()
+        self._clean_stale_t004_fixtures()
         self._seed_fixtures()
 
     def tearDown(self) -> None:
         self.app.dependency_overrides.clear()
-        self._clean_database()
+        self._clean_fixtures()
 
-    def _clean_database(self) -> None:
+    def _clean_stale_t004_fixtures(self) -> None:
+        """Delete only stale records explicitly tagged with @planova-t004.test from interrupted runs."""
         db = self.SessionTesting()
         try:
-            db.query(Notification).delete()
-            db.query(TaskReviewFeedback).delete()
-            db.query(TaskReviewSubmission).delete()
-            db.query(TaskAssignment).delete()
-            db.query(TeamTask).delete()
-            db.query(Task).delete()
-            db.query(User).delete()
+            stale_user_ids = [
+                uid
+                for (uid,) in db.query(User.id).filter(User.email.like(f"%{_FIXTURE_EMAIL_DOMAIN}")).all()
+            ]
+            if not stale_user_ids:
+                return
+            stale_sub_ids = [
+                sid
+                for (sid,) in db.query(TaskReviewSubmission.id)
+                .filter(TaskReviewSubmission.submitted_by.in_(stale_user_ids))
+                .all()
+            ]
+            db.query(Notification).filter(Notification.user_id.in_(stale_user_ids)).delete(synchronize_session=False)
+            if stale_sub_ids:
+                db.query(TaskReviewFeedback).filter(TaskReviewFeedback.submission_id.in_(stale_sub_ids)).delete(
+                    synchronize_session=False
+                )
+                db.query(TaskReviewSubmission).filter(TaskReviewSubmission.id.in_(stale_sub_ids)).delete(
+                    synchronize_session=False
+                )
+            db.query(TaskAssignment).filter(TaskAssignment.user_id.in_(stale_user_ids)).delete(
+                synchronize_session=False
+            )
+            db.query(TeamTask).filter(TeamTask.admin_id.in_(stale_user_ids)).delete(synchronize_session=False)
+            db.query(Task).filter(Task.user_id.in_(stale_user_ids)).delete(synchronize_session=False)
+            db.query(User).filter(User.id.in_(stale_user_ids)).delete(synchronize_session=False)
+            db.commit()
+        finally:
+            db.close()
+
+    def _clean_fixtures(self) -> None:
+        """Delete strictly the records created by this test case; never wipe whole tables."""
+        db = self.SessionTesting()
+        try:
+            user_ids = list(self._fixture_user_ids)
+            sub_ids = list(self._fixture_submission_ids)
+            if user_ids:
+                db.query(Notification).filter(Notification.user_id.in_(user_ids)).delete(synchronize_session=False)
+            if sub_ids:
+                db.query(TaskReviewFeedback).filter(TaskReviewFeedback.submission_id.in_(sub_ids)).delete(
+                    synchronize_session=False
+                )
+                db.query(TaskReviewSubmission).filter(TaskReviewSubmission.id.in_(sub_ids)).delete(
+                    synchronize_session=False
+                )
+            if self._fixture_assignment_ids:
+                db.query(TaskAssignment).filter(TaskAssignment.id.in_(self._fixture_assignment_ids)).delete(
+                    synchronize_session=False
+                )
+            if self._fixture_team_task_ids:
+                db.query(TeamTask).filter(TeamTask.id.in_(self._fixture_team_task_ids)).delete(
+                    synchronize_session=False
+                )
+            if self._fixture_task_ids:
+                db.query(Task).filter(Task.id.in_(self._fixture_task_ids)).delete(synchronize_session=False)
+            if user_ids:
+                db.query(User).filter(User.id.in_(user_ids)).delete(synchronize_session=False)
             db.commit()
         finally:
             db.close()
 
     def _seed_fixtures(self) -> None:
-        """Create deterministic multi-user/multi-admin fixtures covering all target types."""
+        """Create deterministic multi-user/multi-admin fixtures using auto-generated DB keys."""
         db = self.SessionTesting()
         try:
             pwd_hash = hash_password("SecurePass123!")
-            self.user_a = User(name="Alice Submit", email="alice@planova.test", password_hash=pwd_hash, role="User", is_active=True)
-            self.user_b = User(name="Bob Submit", email="bob@planova.test", password_hash=pwd_hash, role="User", is_active=True)
-            self.admin_1 = User(name="Primary Admin", email="admin1@planova.test", password_hash=pwd_hash, role="Admin", is_active=True)
-            self.admin_2 = User(name="Secondary Admin", email="admin2@planova.test", password_hash=pwd_hash, role="Admin", is_active=True)
-            self.admin_inactive = User(name="Inactive Admin", email="dead@planova.test", password_hash=pwd_hash, role="Admin", is_active=False)
+            self.user_a = User(name="Alice Submit", email=f"alice{_FIXTURE_EMAIL_DOMAIN}", password_hash=pwd_hash, role="User", is_active=True)
+            self.user_b = User(name="Bob Submit", email=f"bob{_FIXTURE_EMAIL_DOMAIN}", password_hash=pwd_hash, role="User", is_active=True)
+            self.admin_1 = User(name="Primary Admin", email=f"admin1{_FIXTURE_EMAIL_DOMAIN}", password_hash=pwd_hash, role="Admin", is_active=True)
+            self.admin_2 = User(name="Secondary Admin", email=f"admin2{_FIXTURE_EMAIL_DOMAIN}", password_hash=pwd_hash, role="Admin", is_active=True)
+            self.admin_inactive = User(name="Inactive Admin", email=f"dead{_FIXTURE_EMAIL_DOMAIN}", password_hash=pwd_hash, role="Admin", is_active=False)
 
             db.add_all([self.user_a, self.user_b, self.admin_1, self.admin_2, self.admin_inactive])
             db.flush()
+            self._fixture_user_ids.extend([
+                self.user_a.id,
+                self.user_b.id,
+                self.admin_1.id,
+                self.admin_2.id,
+                self.admin_inactive.id,
+            ])
+
+            # Live source Task and TeamTask/TaskAssignment records (auto-increment PKs, never hardcoded)
+            self.source_task = Task(
+                user_id=self.user_a.id,
+                title="Auth hardening live task",
+                priority="High",
+                status="Completed",
+            )
+            self.source_team_task = TeamTask(
+                admin_id=self.admin_1.id,
+                title="Admin1 Sprint Deliverable",
+                priority="High",
+            )
+            db.add_all([self.source_task, self.source_team_task])
+            db.flush()
+            self._fixture_task_ids.append(self.source_task.id)
+            self._fixture_team_task_ids.append(self.source_team_task.id)
+
+            self.source_assignment = TaskAssignment(
+                team_task_id=self.source_team_task.id,
+                user_id=self.user_a.id,
+                status="Completed",
+                progress_percent=100,
+            )
+            db.add(self.source_assignment)
+            db.flush()
+            self._fixture_assignment_ids.append(self.source_assignment.id)
+
+            self.task_target_id = self.source_task.id
+            self.team_task_id = self.source_team_task.id
+            self.assign_target_id = self.source_assignment.id
 
             base_time = datetime(2026, 12, 1, 10, 0, 0)
 
@@ -482,10 +713,11 @@ class TestAdminReviewsDatabaseBacked(unittest.TestCase):
             ) -> int:
                 snap = dict(_EXPECTED_SNAPSHOT)
                 if target_type == "occurrence":
+                    snap["task_id"] = self.task_target_id
                     snap["occurrence_date"] = "2026-12-01"
                 elif target_type == "assignment":
                     snap["task_id"] = None
-                    snap["team_task_id"] = 88
+                    snap["team_task_id"] = self.team_task_id
                     snap["instructions"] = "Verify assignment checklist."
                 else:
                     snap["task_id"] = target_id
@@ -508,6 +740,7 @@ class TestAdminReviewsDatabaseBacked(unittest.TestCase):
                 )
                 db.add(sub)
                 db.flush()
+                self._fixture_submission_ids.append(sub.id)
 
                 if feedback_tuple is not None:
                     rev_admin, f_decision, f_comments = feedback_tuple
@@ -523,10 +756,10 @@ class TestAdminReviewsDatabaseBacked(unittest.TestCase):
                     db.flush()
                 return sub.id
 
-            # Attempt 1 (changes_requested) + Attempt 2 (pending_review) on Alice task id=101
+            # Attempt 1 (changes_requested) + Attempt 2 (pending_review) on Alice task
             self.sub_task_a_v1 = add_sub(
                 target_type="task",
-                target_id=101,
+                target_id=self.task_target_id,
                 owner=self.user_a,
                 assigned_admin_id=None,
                 title="Auth hardening v1 snapshot",
@@ -538,7 +771,7 @@ class TestAdminReviewsDatabaseBacked(unittest.TestCase):
             )
             self.sub_task_a_v2 = add_sub(
                 target_type="task",
-                target_id=101,
+                target_id=self.task_target_id,
                 owner=self.user_a,
                 assigned_admin_id=None,
                 title="Auth hardening final",
@@ -549,10 +782,10 @@ class TestAdminReviewsDatabaseBacked(unittest.TestCase):
                 proof_url="https://example.com/pr/101",
             )
 
-            # Occurrence on Alice with SAME numeric target_id=101 (cross-type ID overlap isolation!)
+            # Occurrence on Alice with SAME numeric target_id as Alice's task (cross-type ID overlap isolation!)
             self.sub_occ_a = add_sub(
                 target_type="occurrence",
-                target_id=101,
+                target_id=self.task_target_id,
                 owner=self.user_a,
                 assigned_admin_id=None,
                 title="Daily recurrence check",
@@ -561,10 +794,10 @@ class TestAdminReviewsDatabaseBacked(unittest.TestCase):
                 offset_min=30,
             )
 
-            # Occurrence on Bob with SAME numeric target_id=101 (cross-user isolation!)
+            # Occurrence on Bob with SAME numeric target_id (cross-user isolation!)
             self.sub_occ_b = add_sub(
                 target_type="occurrence",
-                target_id=101,
+                target_id=self.task_target_id,
                 owner=self.user_b,
                 assigned_admin_id=None,
                 title="Bob private occurrence",
@@ -577,7 +810,7 @@ class TestAdminReviewsDatabaseBacked(unittest.TestCase):
             # Assignment assigned by admin_1 (admin_1 visible, admin_2 NOT visible)
             self.sub_assign_admin1 = add_sub(
                 target_type="assignment",
-                target_id=501,
+                target_id=self.assign_target_id,
                 owner=self.user_a,
                 assigned_admin_id=self.admin_1.id,
                 title="Admin1 Sprint Deliverable",
@@ -589,7 +822,7 @@ class TestAdminReviewsDatabaseBacked(unittest.TestCase):
             # Assignment assigned by admin_2 (admin_1 NOT visible!)
             self.sub_assign_admin2 = add_sub(
                 target_type="assignment",
-                target_id=502,
+                target_id=self.assign_target_id + 100,
                 owner=self.user_b,
                 assigned_admin_id=self.admin_2.id,
                 title="Admin2 Secret Deliverable",
@@ -602,7 +835,7 @@ class TestAdminReviewsDatabaseBacked(unittest.TestCase):
             # Assignment with assigned_admin_id=None -> NEVER visible to ANY admin
             self.sub_assign_null = add_sub(
                 target_type="assignment",
-                target_id=503,
+                target_id=self.assign_target_id + 200,
                 owner=self.user_a,
                 assigned_admin_id=None,
                 title="Orphan Assignment Null Admin",
@@ -614,7 +847,7 @@ class TestAdminReviewsDatabaseBacked(unittest.TestCase):
             # Admin_1's own personal submission -> admin_1 MUST NOT see it, admin_2 MUST see it!
             self.sub_admin1_own = add_sub(
                 target_type="task",
-                target_id=900,
+                target_id=self.task_target_id + 900,
                 owner=self.admin_1,
                 assigned_admin_id=None,
                 title="Admin1 Personal Submission",
@@ -622,29 +855,6 @@ class TestAdminReviewsDatabaseBacked(unittest.TestCase):
                 attempt_number=1,
                 offset_min=55,
             )
-
-            # Live source Task and TeamTask/TaskAssignment records (to prove decisions never alter source status)
-            self.source_task = Task(
-                id=101,
-                user_id=self.user_a.id,
-                title="Auth hardening live task",
-                priority="High",
-                status="Completed",
-            )
-            self.source_team_task = TeamTask(
-                id=88,
-                admin_id=self.admin_1.id,
-                title="Admin1 Sprint Deliverable",
-                priority="High",
-            )
-            self.source_assignment = TaskAssignment(
-                id=501,
-                team_task_id=88,
-                user_id=self.user_a.id,
-                status="Completed",
-                progress_percent=100,
-            )
-            db.add_all([self.source_task, self.source_team_task, self.source_assignment])
             db.commit()
 
             # Capture exact IDs across sessions
@@ -790,7 +1000,7 @@ class TestAdminReviewsDatabaseBacked(unittest.TestCase):
         dp = d_pend.json()
         self.assertIsNone(dp["feedback"])
         self.assertEqual(dp["proof_url"], "https://example.com/pr/101")
-        self.assertEqual(dp["source_snapshot"]["task_id"], 101)
+        self.assertEqual(dp["source_snapshot"]["task_id"], self.task_target_id)
         self.assertNotIn("assigned_admin_id", dp)
         self.assertNotIn("email", dp)
 
@@ -882,9 +1092,9 @@ class TestAdminReviewsDatabaseBacked(unittest.TestCase):
         db = self.SessionTesting()
         try:
             for sid, expected_type, target_type, target_id in (
-                (self.sub_task_a_v2, "review_approved", "task", 101),
-                (self.sub_occ_a, "review_changes_requested", "occurrence", 101),
-                (self.sub_assign_admin1, "review_rejected", "assignment", 501),
+                (self.sub_task_a_v2, "review_approved", "task", self.task_target_id),
+                (self.sub_occ_a, "review_changes_requested", "occurrence", self.task_target_id),
+                (self.sub_assign_admin1, "review_rejected", "assignment", self.assign_target_id),
             ):
                 fb_rows = db.query(TaskReviewFeedback).filter(TaskReviewFeedback.submission_id == sid).all()
                 self.assertEqual(len(fb_rows), 1)
@@ -904,8 +1114,8 @@ class TestAdminReviewsDatabaseBacked(unittest.TestCase):
             self.assertEqual(prev_attempt.feedback.comments, "Add negative auth tests.")
 
             # 43: Original Task and TaskAssignment status/priority/progress remained completely untouched
-            src_task = db.query(Task).filter(Task.id == 101).first()
-            src_assign = db.query(TaskAssignment).filter(TaskAssignment.id == 501).first()
+            src_task = db.query(Task).filter(Task.id == self.task_target_id).first()
+            src_assign = db.query(TaskAssignment).filter(TaskAssignment.id == self.assign_target_id).first()
             self.assertEqual(src_task.status, "Completed")
             self.assertEqual(src_task.priority, "High")
             self.assertEqual(src_assign.status, "Completed")
@@ -943,87 +1153,242 @@ class TestAdminReviewsDatabaseBacked(unittest.TestCase):
         finally:
             db.close()
 
-    def test_41_concurrent_decisions_and_conflict_handling(self) -> None:
+    def test_41a_genuine_concurrent_decisions_produce_single_winner(self) -> None:
         """
-        Launch two truly parallel threads using two independent SQLAlchemy Session
-        connections synchronized via threading.Barrier(2).
+        Genuine parallel decision race using two independent database sessions
+        synchronized via threading.Barrier(2) with bounded timeouts.
 
-        - Under real MySQL (`backend_mode == 'mysql'`), verifies InnoDB SELECT ... FOR UPDATE
-          produces exactly one HTTP 200 and one HTTP 409.
-        - Under SQLite fallback, runs the two real parallel connections AND verifies transient
-          lock-retry + IntegrityError -> 409 conflict mapping explicitly.
+        - Under MySQL (`backend_mode == 'mysql'`), verifies real InnoDB `SELECT ... FOR UPDATE`.
+        - Under SQLite fallback (`backend_mode == 'sqlite'`), verifies SQLite WAL concurrency
+          plus unique `submission_id` protection without claiming InnoDB `FOR UPDATE` coverage.
         """
         from app.schemas.review import ReviewDecisionRequest
 
         barrier = threading.Barrier(2)
 
-        def worker(decision_str: str) -> int:
+        def worker(decision_str: str) -> dict[str, object]:
             db = self.SessionTesting()
             try:
                 admin = db.query(User).filter(User.id == self.uid_admin1).first()
                 payload = ReviewDecisionRequest(decision=decision_str, comments="Concurrent decision check.")
                 barrier.wait(timeout=5)
                 admin_review_service.decide_admin_review(db, admin, self.sub_task_a_v2, payload)
-                return 200
-            except Exception as exc:
-                from fastapi import HTTPException
-                if isinstance(exc, HTTPException):
-                    return exc.status_code
-                return 500
+                return {"decision": decision_str, "status": 200, "detail": None}
+            except HTTPException as exc:
+                return {"decision": decision_str, "status": exc.status_code, "detail": str(exc.detail)}
             finally:
                 db.close()
 
         with ThreadPoolExecutor(max_workers=2) as pool:
             f1 = pool.submit(worker, "approved")
             f2 = pool.submit(worker, "changes_requested")
-            codes = sorted([f1.result(), f2.result()])
+            results = [f1.result(timeout=15), f2.result(timeout=15)]
 
-        self.assertEqual(codes, [200, 409], f"Expected [200, 409] under concurrency, got {codes}")
+        codes = sorted(int(item["status"]) for item in results)
+        self.assertEqual(
+            codes,
+            [200, 409],
+            f"Expected [200, 409] under {self.backend_mode} concurrency, got {results}",
+        )
 
-        # Explicitly verify IntegrityError mapping rules:
-        # (a) Non-finalized row hitting unexpected IntegrityError -> 503 (never blindly 409)
-        # (b) Concurrent worker finalizing row right before flush -> IntegrityError maps cleanly to 409
+        winner = next(item for item in results if item["status"] == 200)
+        winning_decision = str(winner["decision"])
+
         db = self.SessionTesting()
         try:
-            admin = db.query(User).filter(User.id == self.uid_admin1).first()
-            with patch.object(db, "flush", side_effect=IntegrityError("stmt", {}, Exception("Constraint err"))):
-                with self.assertRaises(Exception) as ctx_503:
-                    admin_review_service.decide_admin_review(
-                        db, admin, self.sub_occ_a, ReviewDecisionRequest(decision="approved")
-                    )
-                self.assertEqual(getattr(ctx_503.exception, "status_code", None), 503)
+            sub = db.query(TaskReviewSubmission).filter(TaskReviewSubmission.id == self.sub_task_a_v2).first()
+            self.assertIsNotNone(sub)
+            self.assertEqual(sub.review_status, winning_decision)
 
-            def _external_finalize_then_integrity_error(*args, **kwargs):
+            fb_rows = db.query(TaskReviewFeedback).filter(TaskReviewFeedback.submission_id == self.sub_task_a_v2).all()
+            self.assertEqual(len(fb_rows), 1)
+            self.assertEqual(fb_rows[0].decision, winning_decision)
+            self.assertEqual(fb_rows[0].reviewed_by, self.uid_admin1)
+
+            notif_rows = (
+                db.query(Notification)
+                .filter(Notification.dedup_key == f"review:decision:{self.sub_task_a_v2}:{self.uid_user_a}")
+                .all()
+            )
+            self.assertEqual(len(notif_rows), 1)
+            self.assertEqual(notif_rows[0].type, f"review_{winning_decision}")
+        finally:
+            db.close()
+
+    def test_41b_simulated_integrity_error_mapping_without_self_lock(self) -> None:
+        """
+        Simulated IntegrityError mapping isolated from real row-lock contention:
+        (a) Unexpected IntegrityError on a still-pending row maps to 503 (never blind 409).
+        (b) IntegrityError where a concurrent transaction finalizes the row ONLY AFTER the failed
+            transaction rolls back (and releases all locks) maps cleanly to 409 without holding
+            two simultaneous FOR UPDATE locks on one thread.
+        """
+        from app.schemas.review import ReviewDecisionRequest
+
+        # (a) Non-finalized row IntegrityError -> 503 and pending state preserved
+        db_a = self.SessionTesting()
+        try:
+            admin = db_a.query(User).filter(User.id == self.uid_admin1).first()
+            with patch.object(db_a, "flush", side_effect=IntegrityError("stmt", {}, Exception("Constraint err"))):
+                with self.assertRaises(HTTPException) as ctx_503:
+                    admin_review_service.decide_admin_review(
+                        db_a, admin, self.sub_occ_a, ReviewDecisionRequest(decision="approved")
+                    )
+                self.assertEqual(ctx_503.exception.status_code, 503)
+
+            occ_row = db_a.query(TaskReviewSubmission).filter(TaskReviewSubmission.id == self.sub_occ_a).first()
+            self.assertEqual(occ_row.review_status, "pending_review")
+            self.assertEqual(db_a.query(TaskReviewFeedback).filter(TaskReviewFeedback.submission_id == self.sub_occ_a).count(), 0)
+        finally:
+            db_a.close()
+
+        # (b) IntegrityError followed by post-rollback finalization check -> 409 without nested FOR UPDATE lock
+        db_b = self.SessionTesting()
+        try:
+            admin = db_b.query(User).filter(User.id == self.uid_admin1).first()
+            orig_recheck = admin_review_service._submission_already_finalized_after_rollback
+
+            def _finalize_after_rollback(session, sub_model, fb_model, admin_id, submission_id):
+                # Runs ONLY after decide_admin_review executed _safe_rollback(db_b), releasing all locks.
                 ext_db = self.SessionTesting()
                 try:
                     ext_admin = ext_db.query(User).filter(User.id == self.uid_admin1).first()
                     admin_review_service.decide_admin_review(
-                        ext_db, ext_admin, self.sub_assign_admin1, ReviewDecisionRequest(decision="approved")
+                        ext_db, ext_admin, submission_id, ReviewDecisionRequest(decision="approved")
                     )
                 finally:
                     ext_db.close()
-                raise IntegrityError("stmt", {}, Exception("Duplicate submission_id"))
+                return orig_recheck(session, sub_model, fb_model, admin_id, submission_id)
 
-            with patch.object(db, "flush", side_effect=_external_finalize_then_integrity_error):
-                with self.assertRaises(Exception) as ctx_409:
+            with patch.object(
+                db_b,
+                "flush",
+                side_effect=IntegrityError("stmt", {}, Exception("Duplicate submission_id")),
+            ), patch(
+                "app.services.admin_review_service._submission_already_finalized_after_rollback",
+                side_effect=_finalize_after_rollback,
+            ):
+                with self.assertRaises(HTTPException) as ctx_409:
                     admin_review_service.decide_admin_review(
-                        db, admin, self.sub_assign_admin1, ReviewDecisionRequest(decision="approved")
+                        db_b, admin, self.sub_assign_admin1, ReviewDecisionRequest(decision="approved")
                     )
-                self.assertEqual(getattr(ctx_409.exception, "status_code", None), 409)
+                self.assertEqual(ctx_409.exception.status_code, 409)
 
-            # Transient deadlock on non-finalized row retries cleanly after rollback and returns 503 if exhausted
-            deadlock_exc = OperationalError("stmt", {}, Exception(1213, "Deadlock found when trying to get lock"))
-            with patch.object(db, "commit", side_effect=deadlock_exc):
-                with self.assertRaises(Exception) as ctx2:
+            self.assertEqual(
+                db_b.query(TaskReviewFeedback).filter(TaskReviewFeedback.submission_id == self.sub_assign_admin1).count(),
+                1,
+            )
+            self.assertEqual(
+                db_b.query(Notification)
+                .filter(Notification.dedup_key == f"review:decision:{self.sub_assign_admin1}:{self.uid_user_a}")
+                .count(),
+                1,
+            )
+        finally:
+            db_b.close()
+
+    def test_41c_simulated_deadlock_retry_and_commit_uncertainty(self) -> None:
+        """
+        Verify transient pre-commit deadlock retry recovery, retry exhaustion -> 503,
+        and non-retryable post-commit uncertain outcome handling.
+        """
+        from app.schemas.review import ReviewDecisionRequest
+
+        deadlock_exc = OperationalError("stmt", {}, Exception(1213, "Deadlock found when trying to get lock"))
+
+        # (a) Exhausted pre-commit deadlock retries -> 503 and pending_review preserved
+        db_exhaust = self.SessionTesting()
+        try:
+            admin = db_exhaust.query(User).filter(User.id == self.uid_admin1).first()
+            with patch.object(db_exhaust, "flush", side_effect=deadlock_exc) as mock_flush:
+                with self.assertRaises(HTTPException) as ctx_exhaust:
                     admin_review_service.decide_admin_review(
-                        db, admin, self.sub_occ_a, ReviewDecisionRequest(decision="approved")
+                        db_exhaust, admin, self.sub_occ_a, ReviewDecisionRequest(decision="approved")
                     )
-                self.assertEqual(getattr(ctx2.exception, "status_code", None), 503)
-            # Confirm rolled-back occurrence stayed pending_review
-            occ_row = db.query(TaskReviewSubmission).filter(TaskReviewSubmission.id == self.sub_occ_a).first()
+                self.assertEqual(ctx_exhaust.exception.status_code, 503)
+                self.assertEqual(mock_flush.call_count, 3)
+            occ_row = db_exhaust.query(TaskReviewSubmission).filter(TaskReviewSubmission.id == self.sub_occ_a).first()
             self.assertEqual(occ_row.review_status, "pending_review")
         finally:
-            db.close()
+            db_exhaust.close()
+
+        # (b) Transient pre-commit deadlock on attempt 1 recovers cleanly on attempt 2 -> 200 with 1 feedback/notif
+        db_recover = self.SessionTesting()
+        try:
+            admin = db_recover.query(User).filter(User.id == self.uid_admin1).first()
+            real_flush = db_recover.flush
+            flush_calls = 0
+
+            def _deadlock_once_then_flush(*args, **kwargs):
+                nonlocal flush_calls
+                flush_calls += 1
+                if flush_calls == 1:
+                    raise deadlock_exc
+                return real_flush(*args, **kwargs)
+
+            with patch.object(db_recover, "flush", side_effect=_deadlock_once_then_flush):
+                item = admin_review_service.decide_admin_review(
+                    db_recover,
+                    admin,
+                    self.sub_occ_a,
+                    ReviewDecisionRequest(decision="approved", comments="Recovered after retry."),
+                )
+            self.assertEqual(flush_calls, 2)
+            self.assertEqual(item.review_status.value, "approved")
+            self.assertEqual(
+                db_recover.query(TaskReviewFeedback).filter(TaskReviewFeedback.submission_id == self.sub_occ_a).count(),
+                1,
+            )
+            self.assertEqual(
+                db_recover.query(Notification)
+                .filter(Notification.dedup_key == f"review:decision:{self.sub_occ_a}:{self.uid_user_a}")
+                .count(),
+                1,
+            )
+        finally:
+            db_recover.close()
+
+        # (c) Error raised on commit() itself must NOT retry and must NOT guarantee "No changes were saved"
+        db_commit_err = self.SessionTesting()
+        try:
+            admin = db_commit_err.query(User).filter(User.id == self.uid_admin1).first()
+            with patch.object(
+                db_commit_err,
+                "commit",
+                side_effect=OperationalError("COMMIT", {}, Exception(1205, "Lock wait timeout / connection lost")),
+            ) as mock_commit:
+                with self.assertRaises(HTTPException) as ctx_uncertain:
+                    admin_review_service.decide_admin_review(
+                        db_commit_err, admin, self.sub_assign_admin1, ReviewDecisionRequest(decision="approved")
+                    )
+                self.assertEqual(ctx_uncertain.exception.status_code, 503)
+                self.assertEqual(mock_commit.call_count, 1)
+                self.assertNotIn("no changes were saved", str(ctx_uncertain.exception.detail).lower())
+        finally:
+            db_commit_err.close()
+
+    def test_46_read_endpoints_sanitize_database_errors(self) -> None:
+        """Read endpoints must convert SQLAlchemy/DB errors into sanitized 503 responses without raw SQL/stack leakage."""
+        from app.schemas.review import ReviewFilters
+
+        db_read = self.SessionTesting()
+        try:
+            admin = db_read.query(User).filter(User.id == self.uid_admin1).first()
+            secret_err = OperationalError("SELECT secret_sql FROM users", {}, Exception("raw_internal_error"))
+            with patch.object(db_read, "query", side_effect=secret_err):
+                for fn in (
+                    lambda: admin_review_service.list_admin_reviews(db_read, admin, ReviewFilters()),
+                    lambda: admin_review_service.get_admin_review_stats(db_read, admin),
+                    lambda: admin_review_service.get_admin_review_detail(db_read, admin, self.sub_task_a_v2),
+                    lambda: admin_review_service.get_admin_review_history(db_read, admin, self.sub_task_a_v2, 1, 20),
+                ):
+                    with self.assertRaises(HTTPException) as ctx:
+                        fn()
+                    self.assertEqual(ctx.exception.status_code, 503)
+                    self.assertNotIn("secret_sql", str(ctx.exception.detail))
+                    self.assertNotIn("raw_internal_error", str(ctx.exception.detail))
+        finally:
+            db_read.close()
 
 
 if __name__ == "__main__":
@@ -1036,9 +1401,10 @@ if __name__ == "__main__":
         mysql_chk, reason = _try_setup_mysql_test_sessionmaker()
         if mysql_chk is not None:
             mysql_chk[0].dispose()
-            print("[INFO] Database target: isolated local MySQL test DB (full FOR UPDATE mode)")
+            print("[INFO] Database target: dedicated disposable MySQL T-004 DB (full InnoDB FOR UPDATE mode)")
         else:
-            print(f"[INFO] Database target: isolated SQLite ORM harness ({reason}); live MySQL v9 row-lock test requires MySQL v9 DB.")
+            print(f"[INFO] Database target: isolated temporary SQLite WAL ORM harness ({reason}).")
+            print("[INFO] Live MySQL/InnoDB SELECT ... FOR UPDATE verification remains BLOCKED until RUN_MYSQL_T004_TESTS=1 with dedicated T-004 MySQL DB.")
 
     suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
     result = unittest.TextTestRunner(verbosity=2).run(suite)
