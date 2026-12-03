@@ -1,12 +1,14 @@
 import { useState, useEffect } from "react";
 import { useAuth } from "../context/AuthContext";
 import { preferenceApi } from "../productivityAPI";
+import type { Notification } from "../types/productivity";
 import NotificationBell from "./NotificationBell";
 
 interface NavbarProps {
   onToggleMobile?: () => void;
   onAddTask?: () => void;
   onNotificationClick?: (taskId?: number | null) => void;
+  onReviewNotificationClick?: (notification: Notification) => void;
   activeTab?: string;
 }
 
@@ -14,6 +16,7 @@ export default function Navbar({
   onToggleMobile,
   onAddTask,
   onNotificationClick,
+  onReviewNotificationClick,
   activeTab = "tasks",
 }: NavbarProps) {
   const { user, logout } = useAuth();
@@ -136,8 +139,13 @@ export default function Navbar({
           )}
         </button>
 
-        {/* In-App Notifications Bell (Step 7) */}
-        <NotificationBell onNotificationClick={onNotificationClick} />
+        {/* In-App Notifications Bell (Step 7 & T-004 Review Routing) */}
+        <NotificationBell
+          onNotificationClick={onNotificationClick}
+          onReviewNotificationClick={onReviewNotificationClick}
+          userRole={user?.role}
+          accountKey={user?.id ?? null}
+        />
 
         <div className="navbar-divider" aria-hidden="true" />
 
