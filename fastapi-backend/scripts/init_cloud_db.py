@@ -47,7 +47,10 @@ else:
 
 if target_env and os.path.exists(target_env):
     load_dotenv(target_env, override=True)
-    env_display = os.path.relpath(target_env, os.path.dirname(BASE_BACKEND))
+    try:
+        env_display = os.path.relpath(target_env, os.path.dirname(BASE_BACKEND))
+    except ValueError:
+        env_display = target_env
 else:
     load_dotenv(override=True)
     env_display = "system environment"
@@ -400,6 +403,8 @@ def run_cloud_init():
         print(f"\n[SUCCESS] All {len(expected_tables)} expected tables verified!")
 
         # Verify T-004 review tables
+        missing_columns = []
+
         trs_cols = [c[0] for c in db.execute(text("DESCRIBE task_review_submissions")).fetchall()]
         print(f"\nChecking T-004 columns on 'task_review_submissions' ({len(trs_cols)} cols):")
         for col in [
@@ -409,6 +414,8 @@ def run_cloud_init():
         ]:
             present = col in trs_cols
             print(f"  - task_review_submissions.{col:<18} [{'OK' if present else 'MISSING'}]")
+            if not present:
+                missing_columns.append(f"task_review_submissions.{col}")
 
         trf_cols = [c[0] for c in db.execute(text("DESCRIBE task_review_feedback")).fetchall()]
         print(f"\nChecking T-004 columns on 'task_review_feedback' ({len(trf_cols)} cols):")
@@ -418,6 +425,8 @@ def run_cloud_init():
         ]:
             present = col in trf_cols
             print(f"  - task_review_feedback.{col:<18} [{'OK' if present else 'MISSING'}]")
+            if not present:
+                missing_columns.append(f"task_review_feedback.{col}")
 
         # Verify altered columns
         task_cols = [c[0] for c in db.execute(text("DESCRIBE tasks")).fetchall()]
@@ -425,12 +434,20 @@ def run_cloud_init():
         for col in ["due_time", "due_datetime", "timezone"]:
             present = col in task_cols
             print(f"  - tasks.{col:<18} [{'OK' if present else 'MISSING'}]")
+            if not present:
+                missing_columns.append(f"tasks.{col}")
 
         notif_cols = [c[0] for c in db.execute(text("DESCRIBE notifications")).fetchall()]
         print("\nChecking assignment fields on 'notifications':")
         for col in ["assignment_id", "action_url", "actor_name"]:
             present = col in notif_cols
             print(f"  - notifications.{col:<14} [{'OK' if present else 'MISSING'}]")
+            if not present:
+                missing_columns.append(f"notifications.{col}")
+
+        if missing_columns:
+            print(f"\n[ERROR] Schema validation failed; missing required columns: {missing_columns}")
+            sys.exit(1)
 
         print("\n" + "=" * 70)
         print("DATABASE INITIALIZATION & VERIFICATION COMPLETE (100% HEALTHY)")

@@ -3,6 +3,7 @@ Runs against local .env database inside a rolled-back transaction so existing da
 """
 
 from datetime import datetime, timezone
+import argparse
 import os
 import sys
 
@@ -15,7 +16,24 @@ if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
 from dotenv import load_dotenv
-load_dotenv(os.path.join(BASE_DIR, ".env"), override=True)
+
+parser = argparse.ArgumentParser(description="Planova T-004 Schema Verification")
+parser.add_argument("--env", type=str, default=None, help="Path to local MySQL env file")
+args, _ = parser.parse_known_args()
+
+if args.env:
+    env_target = args.env if os.path.isabs(args.env) else os.path.abspath(os.path.join(os.getcwd(), args.env))
+    load_dotenv(env_target, override=True)
+else:
+    load_dotenv(os.path.join(BASE_DIR, ".env"), override=False)
+
+_host = (os.getenv("DB_HOST") or "localhost").strip().lower()
+_port = int((os.getenv("DB_PORT") or "3306").strip())
+_ssl = (os.getenv("DB_SSL") or "false").strip().lower()
+if "tidb" in _host or _port == 4000 or _ssl in ("true", "1", "yes"):
+    raise RuntimeError(
+        f"BLOCKED_CLOUD_DB: Refusing to run schema verification against non-local/TLS target {_host}:{_port}."
+    )
 
 from app.database.session import engine, SessionLocal
 from app.models import User, TaskReviewSubmission, TaskReviewFeedback
