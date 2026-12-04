@@ -71,6 +71,7 @@ export default function MyReviews({ initialTarget, onClearInitialTarget }: MyRev
 
   useEffect(() => {
     const controller = new AbortController();
+    let movingToAnotherPage = false;
     setLoading(true);
     setError("");
 
@@ -86,15 +87,26 @@ export default function MyReviews({ initialTarget, onClearInitialTarget }: MyRev
         controller.signal,
       )
       .then((result) => {
+        // Ignore an old response that arrives after a newer request started.
+        if (controller.signal.aborted) return;
+
+        // After a refresh the current page can become empty (for example when
+        // items were removed). Go back to the last page that still has data.
+        if (result.items.length === 0 && page > 1) {
+          movingToAnotherPage = true;
+          setPage(Math.max(1, Math.min(page - 1, result.total_pages)));
+          return;
+        }
+
         setReviews(result.items);
-        setTotalPages(result.total_pages);
+        setTotalPages(Math.max(1, result.total_pages));
       })
       .catch((err) => {
         if (controller.signal.aborted) return;
         setError(err instanceof Error ? err.message : "Could not load reviews.");
       })
       .finally(() => {
-        if (!controller.signal.aborted) setLoading(false);
+        if (!controller.signal.aborted && !movingToAnotherPage) setLoading(false);
       });
 
     return () => controller.abort();

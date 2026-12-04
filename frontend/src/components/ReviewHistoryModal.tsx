@@ -9,6 +9,8 @@ interface ReviewHistoryModalProps {
   onClose: () => void;
 }
 
+const HISTORY_PAGE_SIZE = 10;
+
 function formatDateTime(iso: string): string {
   return new Date(iso).toLocaleString("en-IN", {
     day: "numeric",
@@ -23,9 +25,16 @@ const FOCUSABLE = 'a[href], button:not([disabled]), [tabindex]:not([tabindex="-1
 
 export default function ReviewHistoryModal({ target, onClose }: ReviewHistoryModalProps) {
   const [attempts, setAttempts] = useState<ReviewItem[]>([]);
+  const [page, setPage] = useState(1);
+  const [totalPages, setTotalPages] = useState(1);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState("");
+  const [moreError, setMoreError] = useState("");
+  const [reloadKey, setReloadKey] = useState(0);
+
   const dialogRef = useRef<HTMLDivElement>(null);
+  const moreControllerRef = useRef<AbortController | null>(null);
 
   // Move focus into the dialog, and give it back to the old button when closing.
   useEffect(() => {
@@ -60,15 +69,27 @@ export default function ReviewHistoryModal({ target, onClose }: ReviewHistoryMod
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [onClose]);
 
-  // Load the history of this target (all attempts).
+  // Load the first page of history. Old history is cleared first, so a
+  // different target never shows the previous target's attempts.
   useEffect(() => {
     const controller = new AbortController();
-    setLoading(true);
+
+    setAttempts([]);
+    setPage(1);
+    setTotalPages(1);
     setError("");
+    setMoreError("");
+    setLoading(true);
+    setLoadingMore(false);
 
     reviewApi
-      .getHistory(target, 1, 50, controller.signal)
-      .then((page) => setAttempts(page.items))
+      .getHistory(target, 1, HISTORY_PAGE_SIZE, controller.signal)
+      .then((result) => {
+        if (controller.signal.aborted) return;
+        setAttempts(result.items);
+        setPage(result.page);
+        setTotalPages(result.total_pages);
+      })
       .catch((err) => {
         if (controller.signal.aborted) return;
         setError(err instanceof Error ? err.message : "Could not load history.");
@@ -77,8 +98,43 @@ export default function ReviewHistoryModal({ target, onClose }: ReviewHistoryMod
         if (!controller.signal.aborted) setLoading(false);
       });
 
-    return () => controller.abort();
-  }, [target.target_type, target.target_id]);
+    return () => {
+      controller.abort();
+      moreControllerRef.current?.abort();
+    };
+  }, [target.target_type, target.target_id, reloadKey]);
+
+  function handleLoadMore() {
+    if (loadingMore) return;
+
+    moreControllerRef.current?.abort();
+    const controller = new AbortController();
+    moreControllerRef.current = controller;
+
+    setLoadingMore(true);
+    setMoreError("");
+
+    reviewApi
+      .getHistory(target, page + 1, HISTORY_PAGE_SIZE, controller.signal)
+      .then((result) => {
+        if (controller.signal.aborted) return;
+        setAttempts((current) => {
+          const known = new Set(current.map((item) => item.id));
+          return [...current, ...result.items.filter((item) => !known.has(item.id))];
+        });
+        setPage(result.page);
+        setTotalPages(result.total_pages);
+      })
+      .catch((err) => {
+        if (controller.signal.aborted) return;
+        setMoreError(err instanceof Error ? err.message : "Could not load more attempts.");
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoadingMore(false);
+      });
+  }
+
+  const hasMore = page < totalPages;
 
   return (
     <div className="t004-history-backdrop" onClick={onClose}>
@@ -89,13 +145,23 @@ export default function ReviewHistoryModal({ target, onClose }: ReviewHistoryMod
         role="dialog"
         aria-modal="true"
         aria-label="Review history"
+        style={{ overflowWrap: "anywhere" }}
         onClick={(event) => event.stopPropagation()}
       >
         <h3>Review history</h3>
         <p>Each attempt is a saved snapshot and cannot be edited.</p>
 
         {loading && <p>Loading history...</p>}
-        {error && <p role="alert">{error}</p>}
+
+        {error && (
+          <div>
+            <p role="alert">{error}</p>
+            <button type="button" onClick={() => setReloadKey((key) => key + 1)}>
+              Retry
+            </button>
+          </div>
+        )}
+
         {!loading && !error && attempts.length === 0 && <p>No history found.</p>}
 
         {attempts.map((attempt, index) => (
@@ -141,6 +207,14 @@ export default function ReviewHistoryModal({ target, onClose }: ReviewHistoryMod
             )}
           </article>
         ))}
+
+        {moreError && <p role="alert">{moreError}</p>}
+
+        {!loading && !error && hasMore && (
+          <button type="button" onClick={handleLoadMore} aria-busy={loadingMore}>
+            {loadingMore ? "Loading..." : moreError ? "Retry loading more" : "Load more"}
+          </button>
+        )}
 
         <button type="button" onClick={onClose}>
           Close
