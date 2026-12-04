@@ -1,0 +1,895 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ReviewApiError, reviewApi } from "../reviewAPI";
+import type {
+  ReviewDecision,
+  ReviewItem,
+  ReviewTargetType,
+} from "../types/review";
+import ReviewStatusBadge from "./ReviewStatusBadge";
+
+export interface AdminReviewDetailModalProps {
+  submissionId: number | null;
+  initialItem?: ReviewItem | null;
+  onClose: () => void;
+  onDecisionSuccess: (updatedItem: ReviewItem, message: string) => void;
+  onConflictRefresh: () => void;
+  returnFocusTo?: HTMLElement | null;
+}
+
+const TARGET_TYPE_LABELS: Record<ReviewTargetType, string> = {
+  task: "Personal task",
+  occurrence: "Recurring occurrence",
+  assignment: "Team assignment",
+};
+
+const DECISION_LABELS: Record<ReviewDecision, string> = {
+  approved: "Approve",
+  changes_requested: "Request Changes",
+  rejected: "Reject",
+};
+
+const FINALIZED_DECISION_LABELS: Record<ReviewDecision, string> = {
+  approved: "Approved",
+  changes_requested: "Changes Requested",
+  rejected: "Rejected",
+};
+
+const MAX_COMMENTS_LENGTH = 2000;
+const HISTORY_PAGE_SIZE = 10;
+
+function formatUtcDateTime(value: string | null | undefined): string {
+  if (!value) return "Not recorded";
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) return value;
+  return parsed.toLocaleString(undefined, {
+    dateStyle: "medium",
+    timeStyle: "short",
+  });
+}
+
+function getSafeExternalUrl(rawUrl: string | null | undefined): string | null {
+  if (!rawUrl) return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.length > 2048) return null;
+  if (/[\u0000-\u001F\u007F]/.test(trimmed)) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return null;
+    }
+    if (parsed.username || parsed.password) {
+      return null;
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+export default function AdminReviewDetailModal({
+  submissionId,
+  initialItem = null,
+  onClose,
+  onDecisionSuccess,
+  onConflictRefresh,
+  returnFocusTo = null,
+}: AdminReviewDetailModalProps) {
+  const [item, setItem] = useState<ReviewItem | null>(initialItem);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState("");
+  const [reloadToken, setReloadToken] = useState(0);
+
+  // History disclosure state
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyItems, setHistoryItems] = useState<ReviewItem[]>([]);
+  const [historyPage, setHistoryPage] = useState(1);
+  const [historyTotalPages, setHistoryTotalPages] = useState(1);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState("");
+
+  // Decision controls state
+  const [decision, setDecision] = useState<ReviewDecision>("approved");
+  const [comments, setComments] = useState("");
+  const [validationError, setValidationError] = useState("");
+  const [submitError, setSubmitError] = useState("");
+  const [conflictNotice, setConflictNotice] = useState("");
+  const [actionSuccess, setActionSuccess] = useState("");
+  const [confirmingReject, setConfirmingReject] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+
+  const modalRef = useRef<HTMLDivElement | null>(null);
+  const closeButtonRef = useRef<HTMLButtonElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const detailRequestIdRef = useRef(0);
+  const historyRequestIdRef = useRef(0);
+  const submittingRef = useRef(false);
+
+  // Capture focus restoration target when modal opens and restore on unmount
+  useEffect(() => {
+    if (submissionId === null) return;
+    previousFocusRef.current =
+      returnFocusTo ?? (document.activeElement as HTMLElement | null);
+
+    const frame = window.requestAnimationFrame(() => {
+      closeButtonRef.current?.focus();
+    });
+
+    return () => {
+      window.cancelAnimationFrame(frame);
+      const target = previousFocusRef.current;
+      if (target && typeof target.focus === "function" && document.contains(target)) {
+        target.focus();
+      }
+    };
+  }, [submissionId, returnFocusTo]);
+
+  // Reset modal transient state when switching submissionId
+  useEffect(() => {
+    if (submissionId === null) return;
+    setItem(initialItem && initialItem.id === submissionId ? initialItem : null);
+    setDetailError("");
+    setHistoryOpen(false);
+    setHistoryItems([]);
+    setHistoryPage(1);
+    setHistoryTotalPages(1);
+    setHistoryError("");
+    setDecision("approved");
+    setComments("");
+    setValidationError("");
+    setSubmitError("");
+    setConflictNotice("");
+    setActionSuccess("");
+    setConfirmingReject(false);
+  }, [submissionId, initialItem]);
+
+  // Fetch authoritative submission detail
+  useEffect(() => {
+    if (submissionId === null) return;
+    const controller = new AbortController();
+    const reqId = ++detailRequestIdRef.current;
+    setDetailLoading(true);
+    setDetailError("");
+
+    reviewApi
+      .getAdminDetail(submissionId, controller.signal)
+      .then((fetched) => {
+        if (controller.signal.aborted || reqId !== detailRequestIdRef.current) return;
+        setItem(fetched);
+      })
+      .catch((err: unknown) => {
+        if (controller.signal.aborted || reqId !== detailRequestIdRef.current) return;
+        if (err instanceof DOMException && err.name === "AbortError") return;
+        setDetailError(
+          err instanceof Error
+            ? err.message
+            : "Failed to load review submission details."
+        );
+      })
+      .finally(() => {
+        if (!controller.signal.aborted && reqId === detailRequestIdRef.current) {
+          setDetailLoading(false);
+        }
+      });
+
+    return () => {
+      controller.abort();
+    };
+  }, [submissionId, reloadToken]);
+
+  const loadHistory = useCallback(
+    async (pageToLoad: number, append: boolean, signal?: AbortSignal) => {
+      if (submissionId === null) return;
+      const reqId = ++historyRequestIdRef.current;
+      setHistoryLoading(true);
+      setHistoryError("");
+
+      try {
+        const res = await reviewApi.getAdminHistory(
+          submissionId,
+          pageToLoad,
+          HISTORY_PAGE_SIZE,
+          signal
+        );
+        if (signal?.aborted || reqId !== historyRequestIdRef.current) return;
+        const sorted = [...res.items].sort(
+          (a, b) => b.attempt_number - a.attempt_number
+        );
+        setHistoryItems((prev) => (append ? [...prev, ...sorted] : sorted));
+        setHistoryPage(res.page);
+        setHistoryTotalPages(res.total_pages);
+      } catch (err: unknown) {
+        if (signal?.aborted || reqId !== historyRequestIdRef.current) return;
+        if (err instanceof DOMException && err.name === "AbortError") return;
+        setHistoryError(
+          err instanceof Error ? err.message : "Failed to load attempt history."
+        );
+      } finally {
+        if (!signal?.aborted && reqId === historyRequestIdRef.current) {
+          setHistoryLoading(false);
+        }
+      }
+    },
+    [submissionId]
+  );
+
+  // Load history page 1 when section is expanded
+  useEffect(() => {
+    if (!historyOpen || submissionId === null) return;
+    const controller = new AbortController();
+    loadHistory(1, false, controller.signal);
+    return () => {
+      controller.abort();
+    };
+  }, [historyOpen, submissionId, loadHistory]);
+
+  // Keyboard trap + Escape dismissal
+  useEffect(() => {
+    if (submissionId === null) return;
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        if (!submitting) {
+          e.preventDefault();
+          onClose();
+        }
+        return;
+      }
+
+      if (e.key === "Tab" && modalRef.current) {
+        const focusables = Array.from(
+          modalRef.current.querySelectorAll<HTMLElement>(
+            'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+          )
+        ).filter((el) => el.offsetParent !== null);
+
+        if (focusables.length === 0) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [submissionId, submitting, onClose]);
+
+  if (submissionId === null) {
+    return null;
+  }
+
+  const handleDecisionChange = (next: ReviewDecision) => {
+    setDecision(next);
+    setValidationError("");
+    setSubmitError("");
+    setConfirmingReject(false);
+  };
+
+  const executeDecisionSubmit = async () => {
+    if (!item || submitting || submittingRef.current) return;
+    const trimmed = comments.trim();
+
+    if (
+      (decision === "changes_requested" || decision === "rejected") &&
+      trimmed.length === 0
+    ) {
+      setValidationError(
+        decision === "rejected"
+          ? "Feedback comments are required when rejecting a submission."
+          : "Feedback comments are required when requesting changes."
+      );
+      setConfirmingReject(false);
+      return;
+    }
+
+    if (trimmed.length > MAX_COMMENTS_LENGTH) {
+      setValidationError(
+        `Feedback comments must be ${MAX_COMMENTS_LENGTH} characters or less.`
+      );
+      return;
+    }
+
+    if (decision === "rejected" && !confirmingReject) {
+      setValidationError("");
+      setConfirmingReject(true);
+      return;
+    }
+
+    submittingRef.current = true;
+    setValidationError("");
+    setSubmitError("");
+    setConflictNotice("");
+    setSubmitting(true);
+
+    try {
+      const updated = await reviewApi.decide(item.id, {
+        decision,
+        comments: trimmed.length > 0 ? trimmed : null,
+      });
+      setItem(updated);
+      setConfirmingReject(false);
+      const message =
+        decision === "approved"
+          ? `Approved "${updated.title}" (Attempt #${updated.attempt_number}).`
+          : decision === "changes_requested"
+          ? `Requested changes for "${updated.title}" (Attempt #${updated.attempt_number}).`
+          : `Rejected "${updated.title}" (Attempt #${updated.attempt_number}).`;
+      setActionSuccess(message);
+      onDecisionSuccess(updated, message);
+      if (historyOpen) {
+        loadHistory(1, false);
+      }
+    } catch (err: unknown) {
+      if (err instanceof ReviewApiError && err.status === 409) {
+        setConflictNotice(
+          "This submission may have already been finalized. Refreshing the latest review status."
+        );
+        setConfirmingReject(false);
+        setReloadToken((n) => n + 1);
+        onConflictRefresh();
+      } else {
+        setSubmitError(
+          err instanceof Error
+            ? err.message
+            : "Failed to record review decision. Your comments have been preserved."
+        );
+      }
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
+    }
+  };
+
+  const safeProofUrl = getSafeExternalUrl(item?.proof_url);
+  const isPending = item?.review_status === "pending_review";
+  const snapshot = item?.source_snapshot;
+
+  return (
+    <div
+      className="t004-admin-modal-overlay"
+      role="presentation"
+      onClick={() => {
+        if (!submitting) onClose();
+      }}
+    >
+      <div
+        ref={modalRef}
+        className="t004-admin-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="t004-admin-modal-title"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Header */}
+        <div className="t004-admin-modal-header">
+          <div className="t004-admin-modal-title-wrap">
+            {item ? (
+              <>
+                <div className="t004-admin-modal-badges">
+                  <span className="t004-admin-type-pill">
+                    {TARGET_TYPE_LABELS[item.target_type]}
+                  </span>
+                  <span className="t004-admin-attempt-pill">
+                    Attempt #{item.attempt_number}
+                  </span>
+                  <ReviewStatusBadge status={item.review_status} />
+                </div>
+                <h2 id="t004-admin-modal-title" className="t004-admin-modal-title">
+                  {item.title}
+                </h2>
+                <div className="t004-admin-modal-meta">
+                  <span>
+                    Submitted by <strong>{item.submitter_name}</strong>
+                  </span>
+                  <span>Submitted: {formatUtcDateTime(item.submitted_at)}</span>
+                </div>
+              </>
+            ) : (
+              <h2 id="t004-admin-modal-title" className="t004-admin-modal-title">
+                Submission Review Detail
+              </h2>
+            )}
+          </div>
+
+          <button
+            ref={closeButtonRef}
+            type="button"
+            className="t004-admin-modal-close"
+            onClick={onClose}
+            disabled={submitting}
+            aria-label="Close review detail dialog"
+          >
+            &times;
+          </button>
+        </div>
+
+        {/* Body */}
+        <div className="t004-admin-modal-body">
+          {detailLoading && !item && (
+            <div className="t004-admin-state-box" role="status">
+              <div className="t004-admin-spinner" />
+              <p>Loading submission details...</p>
+            </div>
+          )}
+
+          {detailError && (
+            <div className="t004-admin-banner t004-admin-banner--error" role="alert">
+              <span>{detailError}</span>
+              <button
+                type="button"
+                className="t004-admin-btn t004-admin-btn--secondary t004-admin-btn--sm"
+                onClick={() => setReloadToken((n) => n + 1)}
+              >
+                Retry
+              </button>
+            </div>
+          )}
+
+          {conflictNotice && (
+            <div className="t004-admin-banner t004-admin-banner--warning" role="alert">
+              <span>{conflictNotice}</span>
+            </div>
+          )}
+
+          {actionSuccess && (
+            <div className="t004-admin-banner t004-admin-banner--success" role="status">
+              <span>{actionSuccess}</span>
+            </div>
+          )}
+
+          {item && (
+            <>
+              {/* Immutable Saved Submission Snapshot */}
+              <section className="t004-admin-section" aria-label="Saved submission snapshot">
+                <div className="t004-admin-section-head">
+                  <h3 className="t004-admin-section-title">
+                    Saved Submission Snapshot
+                  </h3>
+                  <span className="t004-admin-section-tag">
+                    Read-only snapshot at submission
+                  </span>
+                </div>
+
+                <div className="t004-admin-field">
+                  <span className="t004-admin-field-label">Description</span>
+                  <span className="t004-admin-field-value">
+                    {snapshot?.description?.trim()
+                      ? snapshot.description
+                      : "No description provided."}
+                  </span>
+                </div>
+
+                {snapshot?.instructions && (
+                  <div className="t004-admin-field">
+                    <span className="t004-admin-field-label">Instructions</span>
+                    <span className="t004-admin-field-value">
+                      {snapshot.instructions}
+                    </span>
+                  </div>
+                )}
+
+                <div className="t004-admin-snapshot-grid">
+                  <div className="t004-admin-field">
+                    <span className="t004-admin-field-label">Priority</span>
+                    <span className="t004-admin-field-value">
+                      {snapshot?.priority ?? "Medium"}
+                    </span>
+                  </div>
+                  <div className="t004-admin-field">
+                    <span className="t004-admin-field-label">Due Date</span>
+                    <span className="t004-admin-field-value">
+                      {snapshot?.due_date ?? "None"}
+                    </span>
+                  </div>
+                  {snapshot?.occurrence_date && (
+                    <div className="t004-admin-field">
+                      <span className="t004-admin-field-label">Occurrence Date</span>
+                      <span className="t004-admin-field-value">
+                        {snapshot.occurrence_date}
+                      </span>
+                    </div>
+                  )}
+                  {snapshot?.completed_at && (
+                    <div className="t004-admin-field">
+                      <span className="t004-admin-field-label">Completed At</span>
+                      <span className="t004-admin-field-value">
+                        {formatUtcDateTime(snapshot.completed_at)}
+                      </span>
+                    </div>
+                  )}
+                  {snapshot?.task_id !== null && snapshot?.task_id !== undefined && (
+                    <div className="t004-admin-field">
+                      <span className="t004-admin-field-label">Source Task Context</span>
+                      <span className="t004-admin-field-value">
+                        Task #{snapshot.task_id}
+                      </span>
+                    </div>
+                  )}
+                  {snapshot?.team_task_id !== null &&
+                    snapshot?.team_task_id !== undefined && (
+                      <div className="t004-admin-field">
+                        <span className="t004-admin-field-label">Team Task Context</span>
+                        <span className="t004-admin-field-value">
+                          Team Task #{snapshot.team_task_id}
+                        </span>
+                      </div>
+                    )}
+                </div>
+
+                <div className="t004-admin-field">
+                  <span className="t004-admin-field-label">
+                    Checklist ({snapshot?.checklist?.length ?? 0})
+                  </span>
+                  {snapshot && snapshot.checklist.length > 0 ? (
+                    <ul className="t004-admin-checklist">
+                      {snapshot.checklist.map((entry, idx) => (
+                        <li key={`${idx}-${entry.label}`} className="t004-admin-checklist-item">
+                          <span
+                            className={`t004-admin-checklist-state ${
+                              entry.completed
+                                ? "t004-admin-checklist-state--done"
+                                : "t004-admin-checklist-state--todo"
+                            }`}
+                          >
+                            {entry.completed ? "Done" : "Open"}
+                          </span>
+                          <span>{entry.label}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <span className="t004-admin-field-value">
+                      No checklist items in this snapshot.
+                    </span>
+                  )}
+                </div>
+              </section>
+
+              {/* Completion Evidence */}
+              <section className="t004-admin-section" aria-label="Completion evidence">
+                <h3 className="t004-admin-section-title">Completion Evidence</h3>
+
+                <div className="t004-admin-field">
+                  <span className="t004-admin-field-label">Completion Notes</span>
+                  <span className="t004-admin-field-value">
+                    {item.completion_notes}
+                  </span>
+                </div>
+
+                <div className="t004-admin-field">
+                  <span className="t004-admin-field-label">Proof URL</span>
+                  {safeProofUrl ? (
+                    <a
+                      href={safeProofUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="t004-admin-proof-link"
+                    >
+                      {safeProofUrl}
+                    </a>
+                  ) : item.proof_url ? (
+                    <span className="t004-admin-field-value">
+                      Unsupported or unsafe URL hidden ({item.proof_url})
+                    </span>
+                  ) : (
+                    <span className="t004-admin-field-value">
+                      No proof URL provided.
+                    </span>
+                  )}
+                </div>
+              </section>
+
+              {/* Previous Attempts Inline Expandable History */}
+              <section className="t004-admin-section" aria-label="Previous submission attempts">
+                <button
+                  type="button"
+                  className="t004-admin-history-toggle"
+                  aria-expanded={historyOpen}
+                  aria-controls="t004-admin-history-region"
+                  onClick={() => setHistoryOpen((prev) => !prev)}
+                >
+                  <span>Previous Attempts &amp; Submission History</span>
+                  <span>{historyOpen ? "Hide" : "Show"}</span>
+                </button>
+
+                {historyOpen && (
+                  <div id="t004-admin-history-region" className="t004-admin-history-list">
+                    {historyLoading && historyItems.length === 0 && (
+                      <div className="t004-admin-field-value" role="status">
+                        Loading attempt history...
+                      </div>
+                    )}
+
+                    {historyError && (
+                      <div className="t004-admin-banner t004-admin-banner--error" role="alert">
+                        <span>{historyError}</span>
+                        <button
+                          type="button"
+                          className="t004-admin-btn t004-admin-btn--secondary t004-admin-btn--sm"
+                          onClick={() => loadHistory(1, false)}
+                        >
+                          Retry
+                        </button>
+                      </div>
+                    )}
+
+                    {!historyLoading && !historyError && historyItems.length === 0 && (
+                      <div className="t004-admin-field-value">
+                        No submission attempts found in history.
+                      </div>
+                    )}
+
+                    {historyItems.map((hist) => (
+                      <div key={hist.id} className="t004-admin-history-item">
+                        <div className="t004-admin-history-top">
+                          <div className="t004-admin-modal-badges">
+                            <span className="t004-admin-attempt-pill">
+                              Attempt #{hist.attempt_number}
+                              {hist.id === item.id ? " (Current)" : ""}
+                            </span>
+                            <ReviewStatusBadge status={hist.review_status} />
+                          </div>
+                          <span className="t004-admin-date-text">
+                            Submitted: {formatUtcDateTime(hist.submitted_at)}
+                          </span>
+                        </div>
+
+                        <div className="t004-admin-field">
+                          <span className="t004-admin-field-label">Submission Notes</span>
+                          <span className="t004-admin-field-value">
+                            {hist.completion_notes}
+                          </span>
+                        </div>
+
+                        {hist.feedback ? (
+                          <div className="t004-admin-snapshot-grid">
+                            <div className="t004-admin-field">
+                              <span className="t004-admin-field-label">
+                                Admin Decision &amp; Reviewer
+                              </span>
+                              <span className="t004-admin-field-value">
+                                {FINALIZED_DECISION_LABELS[hist.feedback.decision]} by{" "}
+                                {hist.feedback.reviewer_name}
+                              </span>
+                            </div>
+                            <div className="t004-admin-field">
+                              <span className="t004-admin-field-label">Reviewed At</span>
+                              <span className="t004-admin-field-value">
+                                {formatUtcDateTime(hist.feedback.reviewed_at)}
+                              </span>
+                            </div>
+                            <div
+                              className="t004-admin-field"
+                              style={{ gridColumn: "1 / -1" }}
+                            >
+                              <span className="t004-admin-field-label">
+                                Feedback Comments
+                              </span>
+                              <span className="t004-admin-field-value">
+                                {hist.feedback.comments?.trim()
+                                  ? hist.feedback.comments
+                                  : "No comments provided."}
+                              </span>
+                            </div>
+                          </div>
+                        ) : (
+                          <span className="t004-admin-date-text">
+                            Awaiting admin decision.
+                          </span>
+                        )}
+                      </div>
+                    ))}
+
+                    {historyPage < historyTotalPages && (
+                      <div>
+                        <button
+                          type="button"
+                          className="t004-admin-btn t004-admin-btn--secondary t004-admin-btn--sm"
+                          disabled={historyLoading}
+                          onClick={() => loadHistory(historyPage + 1, true)}
+                        >
+                          {historyLoading ? "Loading..." : "Load More"}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </section>
+
+              {/* Finalized Read-Only Feedback OR Pending Decision Controls */}
+              {!isPending ? (
+                <section className="t004-admin-section" aria-label="Finalized review decision">
+                  <div className="t004-admin-section-head">
+                    <h3 className="t004-admin-section-title">
+                      Finalized Review Feedback
+                    </h3>
+                    <ReviewStatusBadge status={item.review_status} />
+                  </div>
+
+                  {item.feedback ? (
+                    <div className="t004-admin-snapshot-grid">
+                      <div className="t004-admin-field">
+                        <span className="t004-admin-field-label">Reviewer</span>
+                        <span className="t004-admin-field-value">
+                          {item.feedback.reviewer_name}
+                        </span>
+                      </div>
+                      <div className="t004-admin-field">
+                        <span className="t004-admin-field-label">Decision</span>
+                        <span className="t004-admin-field-value">
+                          {FINALIZED_DECISION_LABELS[item.feedback.decision]}
+                        </span>
+                      </div>
+                      <div className="t004-admin-field">
+                        <span className="t004-admin-field-label">Reviewed At</span>
+                        <span className="t004-admin-field-value">
+                          {formatUtcDateTime(item.feedback.reviewed_at)}
+                        </span>
+                      </div>
+                      <div
+                        className="t004-admin-field"
+                        style={{ gridColumn: "1 / -1" }}
+                      >
+                        <span className="t004-admin-field-label">Feedback Comments</span>
+                        <span className="t004-admin-field-value">
+                          {item.feedback.comments?.trim()
+                            ? item.feedback.comments
+                            : "No comments provided."}
+                        </span>
+                      </div>
+                    </div>
+                  ) : (
+                    <span className="t004-admin-field-value">
+                      This submission attempt is finalized and read-only.
+                    </span>
+                  )}
+                </section>
+              ) : (
+                <section className="t004-admin-section" aria-label="Review decision controls">
+                  <h3 className="t004-admin-section-title">Admin Decision</h3>
+
+                  <div
+                    className="t004-admin-decision-options"
+                    role="radiogroup"
+                    aria-label="Select review decision"
+                  >
+                    {(["approved", "changes_requested", "rejected"] as ReviewDecision[]).map(
+                      (opt) => {
+                        const selected = decision === opt;
+                        const selectedClass = selected
+                          ? opt === "rejected"
+                            ? "is-selected-danger"
+                            : "is-selected"
+                          : "";
+                        return (
+                          <label
+                            key={opt}
+                            className={`t004-admin-decision-option ${selectedClass}`}
+                          >
+                            <input
+                              type="radio"
+                              name="t004-admin-decision"
+                              value={opt}
+                              checked={selected}
+                              disabled={submitting}
+                              onChange={() => handleDecisionChange(opt)}
+                            />
+                            <span>{DECISION_LABELS[opt]}</span>
+                          </label>
+                        );
+                      }
+                    )}
+                  </div>
+
+                  <div className="t004-admin-textarea-wrap">
+                    <div className="t004-admin-textarea-head">
+                      <label
+                        htmlFor="t004-admin-comments"
+                        className="t004-admin-textarea-label"
+                      >
+                        Feedback Comments{" "}
+                        {decision === "approved" ? "(Optional)" : "(Required)"}
+                      </label>
+                      <span className="t004-admin-char-counter">
+                        {comments.length} / {MAX_COMMENTS_LENGTH}
+                      </span>
+                    </div>
+                    <textarea
+                      id="t004-admin-comments"
+                      className="t004-admin-textarea"
+                      maxLength={MAX_COMMENTS_LENGTH}
+                      value={comments}
+                      disabled={submitting}
+                      placeholder={
+                        decision === "approved"
+                          ? "Optional praise or notes for the submitter..."
+                          : "Provide clear, actionable feedback explaining your decision..."
+                      }
+                      onChange={(e) => {
+                        setComments(e.target.value);
+                        if (validationError) setValidationError("");
+                      }}
+                    />
+                  </div>
+
+                  {validationError && (
+                    <div className="t004-admin-banner t004-admin-banner--error" role="alert">
+                      <span>{validationError}</span>
+                    </div>
+                  )}
+
+                  {submitError && (
+                    <div className="t004-admin-banner t004-admin-banner--error" role="alert">
+                      <span>{submitError}</span>
+                    </div>
+                  )}
+
+                  {confirmingReject && (
+                    <div className="t004-admin-confirm-box" role="alert">
+                      <span>
+                        Confirm rejection? Rejected targets cannot be resubmitted.
+                      </span>
+                      <div className="t004-admin-confirm-actions">
+                        <button
+                          type="button"
+                          className="t004-admin-btn t004-admin-btn--secondary t004-admin-btn--sm"
+                          disabled={submitting}
+                          onClick={() => setConfirmingReject(false)}
+                        >
+                          Cancel Rejection
+                        </button>
+                        <button
+                          type="button"
+                          className="t004-admin-btn t004-admin-btn--danger t004-admin-btn--sm"
+                          disabled={submitting}
+                          onClick={executeDecisionSubmit}
+                        >
+                          {submitting ? "Submitting..." : "Confirm Reject"}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </section>
+              )}
+            </>
+          )}
+        </div>
+
+        {/* Footer */}
+        <div className="t004-admin-modal-footer">
+          <button
+            type="button"
+            className="t004-admin-btn t004-admin-btn--secondary"
+            onClick={onClose}
+            disabled={submitting}
+          >
+            {isPending ? "Cancel" : "Close"}
+          </button>
+
+          {isPending && !confirmingReject && (
+            <button
+              type="button"
+              className={`t004-admin-btn ${
+                decision === "rejected"
+                  ? "t004-admin-btn--danger"
+                  : "t004-admin-btn--primary"
+              }`}
+              disabled={submitting}
+              onClick={executeDecisionSubmit}
+            >
+              {submitting ? "Submitting..." : DECISION_LABELS[decision]}
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
