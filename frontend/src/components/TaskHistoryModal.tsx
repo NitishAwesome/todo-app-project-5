@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useAuth } from "../context/AuthContext";
+import { useReviewStatuses } from "../hooks/useReviewStatuses";
 import { recurrenceApi } from "../recurrenceAPI";
 import type { TaskHistoryResponse, TaskOccurrence } from "../types/recurrence";
+import type { ReviewItem, ReviewTarget } from "../types/review";
+import ReviewTargetActions from "./ReviewTargetActions";
 import {
   CheckIcon,
   FlameIcon,
@@ -17,6 +21,13 @@ interface TaskHistoryModalProps {
   taskId: number | null;
   onClose: () => void;
   onChanged?: () => void;
+  onOpenReviewSubmit?: (
+    target: ReviewTarget,
+    title: string,
+    latest: ReviewItem | null
+  ) => void;
+  onOpenReviewHistory?: (target: ReviewTarget) => void;
+  reviewRefreshSignal?: number;
 }
 
 const WEEKDAY_HEADERS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -26,8 +37,13 @@ export default function TaskHistoryModal({
   taskId,
   onClose,
   onChanged,
+  onOpenReviewSubmit,
+  onOpenReviewHistory,
+  reviewRefreshSignal,
 }: TaskHistoryModalProps) {
+  const { user } = useAuth();
   const [period, setPeriod] = useState<"daily" | "weekly" | "monthly" | "all">("all");
+  const [statusFilter, setStatusFilter] = useState<"all" | "completed" | "pending">("all");
   const [history, setHistory] = useState<TaskHistoryResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -37,6 +53,33 @@ export default function TaskHistoryModal({
   const [rescheduleDate, setRescheduleDate] = useState("");
   const [rescheduleTime, setRescheduleTime] = useState("");
   const [calMonth, setCalMonth] = useState(() => new Date());
+
+  const occReviewTargets = useMemo<ReviewTarget[]>(() => {
+    if (!open || !history?.occurrences) return [];
+    return history.occurrences
+      .filter((o) => o.status !== "Deleted")
+      .map((o) => ({ target_type: "occurrence" as const, target_id: o.id }));
+  }, [open, history]);
+
+  const {
+    loading: reviewLoading,
+    error: reviewError,
+    refresh: refreshOccurrenceReviews,
+    getStatus: getOccurrenceReviewStatus,
+  } = useReviewStatuses(occReviewTargets, {
+    enabled:
+      open &&
+      Boolean(user) &&
+      Boolean(onOpenReviewSubmit) &&
+      occReviewTargets.length > 0,
+    accountKey: user?.id ?? null,
+  });
+
+  useEffect(() => {
+    if (open && reviewRefreshSignal && reviewRefreshSignal > 0) {
+      refreshOccurrenceReviews();
+    }
+  }, [open, reviewRefreshSignal, refreshOccurrenceReviews]);
 
   const loadHistory = useCallback(async () => {
     if (!open || !taskId) return;
@@ -53,8 +96,36 @@ export default function TaskHistoryModal({
   }, [open, taskId, period]);
 
   useEffect(() => {
+    setStatusFilter("all");
+  }, [open, taskId]);
+
+  useEffect(() => {
     loadHistory();
   }, [loadHistory]);
+
+  // Surface newly completed occurrences first (newest completed_at first), then upcoming pending ascending
+  const { displayedOccurrences, completedCount, pendingCount } = useMemo(() => {
+    const raw = history?.occurrences ?? [];
+    const comp = raw.filter((o) => o.status === "Completed").length;
+    const pend = raw.filter((o) => o.status === "Pending" || o.status === "InProgress").length;
+    const filtered = raw.filter((o) => {
+      if (statusFilter === "completed") return o.status === "Completed";
+      if (statusFilter === "pending") return o.status === "Pending" || o.status === "InProgress";
+      return true;
+    });
+    const sorted = [...filtered].sort((a, b) => {
+      const aDone = a.status === "Completed" ? 0 : a.status === "Pending" || a.status === "InProgress" ? 1 : 2;
+      const bDone = b.status === "Completed" ? 0 : b.status === "Pending" || b.status === "InProgress" ? 1 : 2;
+      if (aDone !== bDone) return aDone - bDone;
+      if (aDone === 0) {
+        const ta = a.completed_at || a.scheduled_date;
+        const tb = b.completed_at || b.scheduled_date;
+        return tb.localeCompare(ta);
+      }
+      return a.scheduled_date.localeCompare(b.scheduled_date);
+    });
+    return { displayedOccurrences: sorted, completedCount: comp, pendingCount: pend };
+  }, [history, statusFilter]);
 
   // Build calendar lookup map by scheduled_date
   const occByDate = useMemo(() => {
@@ -87,6 +158,7 @@ export default function TaskHistoryModal({
 
   const notifyAndReload = async () => {
     await loadHistory();
+    refreshOccurrenceReviews();
     onChanged?.();
   };
 
@@ -359,29 +431,49 @@ export default function TaskHistoryModal({
               </div>
 
               {/* Filter Tabs + Timeline List */}
-              <div className="thm-section-bar">
+              <div className="thm-section-bar" style={{ flexWrap: "wrap", gap: "8px" }}>
                 <h3 style={{ margin: 0, fontSize: "0.95rem" }}>Occurrence History</h3>
-                <div className="thm-tabs" role="tablist">
-                  {(["daily", "weekly", "monthly", "all"] as const).map((p) => (
-                    <button
-                      key={p}
-                      type="button"
-                      role="tab"
-                      aria-selected={period === p}
-                      className={`thm-tab ${period === p ? "active" : ""}`}
-                      onClick={() => setPeriod(p)}
-                    >
-                      {p.charAt(0).toUpperCase() + p.slice(1)}
-                    </button>
-                  ))}
+                <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" }}>
+                  <div className="thm-tabs" role="tablist" aria-label="Filter by status">
+                    {([
+                      ["all", `All (${history.occurrences.length})`],
+                      ["completed", `Completed (${completedCount})`],
+                      ["pending", `Pending (${pendingCount})`],
+                    ] as const).map(([key, label]) => (
+                      <button
+                        key={key}
+                        type="button"
+                        role="tab"
+                        aria-selected={statusFilter === key}
+                        className={`thm-tab ${statusFilter === key ? "active" : ""}`}
+                        onClick={() => setStatusFilter(key)}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="thm-tabs" role="tablist" aria-label="Filter by period">
+                    {(["daily", "weekly", "monthly", "all"] as const).map((p) => (
+                      <button
+                        key={p}
+                        type="button"
+                        role="tab"
+                        aria-selected={period === p}
+                        className={`thm-tab ${period === p ? "active" : ""}`}
+                        onClick={() => setPeriod(p)}
+                      >
+                        {p.charAt(0).toUpperCase() + p.slice(1)}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
 
               <div className="thm-occ-list">
-                {history.occurrences.length === 0 ? (
-                  <p className="thm-subtitle">No occurrences in this period.</p>
+                {displayedOccurrences.length === 0 ? (
+                  <p className="thm-subtitle">No occurrences match this filter.</p>
                 ) : (
-                  history.occurrences.map((occ) => (
+                  displayedOccurrences.map((occ) => (
                     <div key={occ.id} className="thm-occ-row">
                       <div className="thm-occ-info">
                         <div className="thm-occ-date">
@@ -478,6 +570,36 @@ export default function TaskHistoryModal({
                           </button>
                         </div>
                       )}
+
+                      {onOpenReviewSubmit &&
+                        onOpenReviewHistory &&
+                        occ.status !== "Deleted" && (
+                          <div className="thm-occ-review-slot">
+                            <ReviewTargetActions
+                              target={{
+                                target_type: "occurrence",
+                                target_id: occ.id,
+                              }}
+                              title={occ.title_override || history.task_title}
+                              completed={occ.status === "Completed"}
+                              latest={getOccurrenceReviewStatus({
+                                target_type: "occurrence",
+                                target_id: occ.id,
+                              })}
+                              loading={reviewLoading}
+                              error={reviewError ?? undefined}
+                              onRefresh={refreshOccurrenceReviews}
+                              onSubmit={(tgt, ttl, lat) => {
+                                onClose();
+                                onOpenReviewSubmit(tgt, ttl, lat);
+                              }}
+                              onViewFeedback={(tgt) => {
+                                onClose();
+                                onOpenReviewHistory(tgt);
+                              }}
+                            />
+                          </div>
+                        )}
                     </div>
                   ))
                 )}

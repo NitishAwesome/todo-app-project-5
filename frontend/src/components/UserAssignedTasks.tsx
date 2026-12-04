@@ -1,14 +1,31 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useMemo } from "react";
+import { useAuth } from "../context/AuthContext";
+import { useReviewStatuses } from "../hooks/useReviewStatuses";
 import { teamApi } from "../teamAPI";
 import type { TaskAssignment, AssignmentDiscussion } from "../types/team";
+import type { ReviewItem, ReviewTarget } from "../types/review";
+import ReviewTargetActions from "./ReviewTargetActions";
 import { ExclamationTriangleIcon } from "./Icons";
 import "./UserAssignedTasks.css";
 
 interface UserAssignedTasksProps {
   onTasksChanged?: () => void;
+  onOpenReviewSubmit?: (
+    target: ReviewTarget,
+    title: string,
+    latest: ReviewItem | null
+  ) => void;
+  onOpenReviewHistory?: (target: ReviewTarget) => void;
+  reviewRefreshSignal?: number;
 }
 
-export default function UserAssignedTasks({ onTasksChanged }: UserAssignedTasksProps) {
+export default function UserAssignedTasks({
+  onTasksChanged,
+  onOpenReviewSubmit,
+  onOpenReviewHistory,
+  reviewRefreshSignal,
+}: UserAssignedTasksProps) {
+  const { user } = useAuth();
   const [assignments, setAssignments] = useState<TaskAssignment[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -25,12 +42,15 @@ export default function UserAssignedTasks({ onTasksChanged }: UserAssignedTasksP
   const [progressVal, setProgressVal] = useState(0);
   const [notesVal, setNotesVal] = useState("");
   const [blockersVal, setBlockersVal] = useState("");
+  const [checklistItems, setChecklistItems] = useState<Array<{ id: number | string; text: string; done: boolean }>>([]);
+  const [progressError, setProgressError] = useState("");
   const [updating, setUpdating] = useState(false);
 
   // Discussion Modal State
   const [showDiscussionModal, setShowDiscussionModal] = useState(false);
   const [discussions, setDiscussions] = useState<AssignmentDiscussion[]>([]);
   const [newDiscussionMsg, setNewDiscussionMsg] = useState("");
+  const [discussionError, setDiscussionError] = useState("");
   const [sendingMsg, setSendingMsg] = useState(false);
 
   // Fetch my assigned tasks
@@ -55,6 +75,57 @@ export default function UserAssignedTasks({ onTasksChanged }: UserAssignedTasksP
     loadAssignments();
   }, [loadAssignments]);
 
+  // T-004: Batched review status lookup keyed by actual assignment ID (never team_task_id)
+  const assignmentReviewTargets = useMemo<ReviewTarget[]>(() => {
+    return assignments.map((a) => ({
+      target_type: "assignment" as const,
+      target_id: a.id,
+    }));
+  }, [assignments]);
+
+  const {
+    loading: reviewLoading,
+    error: reviewError,
+    refresh: refreshAssignmentReviews,
+    getStatus: getAssignmentReviewStatus,
+  } = useReviewStatuses(assignmentReviewTargets, {
+    enabled:
+      Boolean(user) &&
+      Boolean(onOpenReviewSubmit) &&
+      assignmentReviewTargets.length > 0,
+    accountKey: user?.id ?? null,
+  });
+
+  useEffect(() => {
+    if (reviewRefreshSignal && reviewRefreshSignal > 0) {
+      refreshAssignmentReviews();
+    }
+  }, [reviewRefreshSignal, refreshAssignmentReviews]);
+
+  // Normalize checklist items from checklist_state or team task template checklist
+  const normalizeAssignmentChecklist = (
+    item: TaskAssignment
+  ): Array<{ id: number | string; text: string; done: boolean }> => {
+    const stateList = Array.isArray(item.checklist_state) ? item.checklist_state : [];
+    const templateList = Array.isArray(item.task_checklist) ? item.task_checklist : [];
+    const source = stateList.length > 0 ? stateList : templateList;
+    return source
+      .map((entry: any, idx: number) => {
+        if (typeof entry === "string") {
+          return { id: idx + 1, text: entry, done: false };
+        }
+        return {
+          id:
+            typeof entry?.id === "number" || typeof entry?.id === "string"
+              ? entry.id
+              : idx + 1,
+          text: String(entry?.text ?? entry?.label ?? `Item ${idx + 1}`),
+          done: Boolean(entry?.done ?? entry?.completed ?? false),
+        };
+      })
+      .filter((entry) => entry.text.trim().length > 0);
+  };
+
   // Open Progress Modal
   const handleOpenProgressModal = (item: TaskAssignment) => {
     setSelectedAssignment(item);
@@ -62,6 +133,8 @@ export default function UserAssignedTasks({ onTasksChanged }: UserAssignedTasksP
     setProgressVal(item.progress_percent || 0);
     setNotesVal(item.notes || "");
     setBlockersVal(item.blockers || "");
+    setChecklistItems(normalizeAssignmentChecklist(item));
+    setProgressError("");
     setShowProgressModal(true);
   };
 
@@ -70,7 +143,7 @@ export default function UserAssignedTasks({ onTasksChanged }: UserAssignedTasksP
     setProgressVal(newPercent);
     if (newPercent === 100) {
       setStatusVal("Completed");
-    } else if (newPercent > 0 && statusVal === "Pending") {
+    } else if (statusVal === "Completed" || (newPercent > 0 && statusVal === "Pending")) {
       setStatusVal("InProgress");
     }
   };
@@ -80,19 +153,22 @@ export default function UserAssignedTasks({ onTasksChanged }: UserAssignedTasksP
     e.preventDefault();
     if (!selectedAssignment) return;
     setUpdating(true);
+    setProgressError("");
     try {
       const updated = await teamApi.updateAssignmentProgress(selectedAssignment.id, {
         status: statusVal,
         progress_percent: progressVal,
         notes: notesVal.trim() || undefined,
         blockers: blockersVal.trim() || undefined,
+        checklist_state: checklistItems.length > 0 ? checklistItems : undefined,
       });
 
       setAssignments((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
       setShowProgressModal(false);
+      refreshAssignmentReviews();
       if (onTasksChanged) onTasksChanged();
     } catch (err) {
-      alert(err instanceof Error ? err.message : "Failed to update progress");
+      setProgressError(err instanceof Error ? err.message : "Failed to update progress");
     } finally {
       setUpdating(false);
     }
@@ -101,12 +177,13 @@ export default function UserAssignedTasks({ onTasksChanged }: UserAssignedTasksP
   // Open Discussion Modal
   const handleOpenDiscussion = async (item: TaskAssignment) => {
     setSelectedAssignment(item);
+    setDiscussionError("");
     setShowDiscussionModal(true);
     try {
       const thread = await teamApi.getAssignmentDiscussions(item.id);
       setDiscussions(thread);
     } catch (err) {
-      console.error("Failed to load discussions:", err);
+      setDiscussionError(err instanceof Error ? err.message : "Failed to load discussions");
     }
   };
 
@@ -114,6 +191,7 @@ export default function UserAssignedTasks({ onTasksChanged }: UserAssignedTasksP
   const handleSendMessage = async () => {
     if (!selectedAssignment || !newDiscussionMsg.trim()) return;
     setSendingMsg(true);
+    setDiscussionError("");
     try {
       const msg = await teamApi.sendDiscussionMessage(selectedAssignment.id, {
         message: newDiscussionMsg.trim(),
@@ -122,7 +200,7 @@ export default function UserAssignedTasks({ onTasksChanged }: UserAssignedTasksP
       setDiscussions((prev) => [...prev, msg]);
       setNewDiscussionMsg("");
     } catch (err) {
-      alert(err instanceof Error ? err.message : "Failed to send message");
+      setDiscussionError(err instanceof Error ? err.message : "Failed to send message");
     } finally {
       setSendingMsg(false);
     }
@@ -295,6 +373,34 @@ export default function UserAssignedTasks({ onTasksChanged }: UserAssignedTasksP
                   </div>
                 )}
 
+                {/* T-004 Review Actions (uses assignment ID; requires Completed + 100%) */}
+                {onOpenReviewSubmit && onOpenReviewHistory && (
+                  <div className="assigned-card-review-slot">
+                    <ReviewTargetActions
+                      target={{ target_type: "assignment", target_id: item.id }}
+                      title={item.task_title}
+                      completed={
+                        item.status === "Completed" &&
+                        Number(item.progress_percent) === 100
+                      }
+                      latest={getAssignmentReviewStatus({
+                        target_type: "assignment",
+                        target_id: item.id,
+                      })}
+                      loading={reviewLoading}
+                      error={reviewError ?? undefined}
+                      onRefresh={refreshAssignmentReviews}
+                      onSubmit={onOpenReviewSubmit}
+                      onViewFeedback={onOpenReviewHistory}
+                    />
+                    {item.status === "Completed" && Number(item.progress_percent) < 100 && (
+                      <p className="assigned-review-hint">
+                        Set progress to 100% via Update to submit this assignment for review.
+                      </p>
+                    )}
+                  </div>
+                )}
+
                 {/* Footer with deadline and action buttons */}
                 <div className="assigned-card-footer">
                   <div className="assigned-deadline-info">
@@ -364,10 +470,14 @@ export default function UserAssignedTasks({ onTasksChanged }: UserAssignedTasksP
                     className="form-input-text"
                     value={statusVal}
                     onChange={(e) => {
-                      const newStatus = e.target.value as any;
+                      const newStatus = e.target.value as "Pending" | "InProgress" | "Completed";
                       setStatusVal(newStatus);
                       if (newStatus === "Completed" && progressVal < 100) {
                         setProgressVal(100);
+                      } else if (newStatus === "Pending") {
+                        setProgressVal(0);
+                      } else if (newStatus === "InProgress" && progressVal === 100) {
+                        setProgressVal(90);
                       }
                     }}
                   >
@@ -410,6 +520,30 @@ export default function UserAssignedTasks({ onTasksChanged }: UserAssignedTasksP
                   />
                 </div>
 
+                {/* Interactive Checklist Items */}
+                {checklistItems.length > 0 && (
+                  <div>
+                    <span className="form-group-label">Assignment Checklist</span>
+                    <div className="assigned-checklist-edit">
+                      {checklistItems.map((chk, idx) => (
+                        <label key={chk.id} className="assigned-checklist-item">
+                          <input
+                            type="checkbox"
+                            checked={chk.done}
+                            onChange={(e) => {
+                              const checked = e.target.checked;
+                              setChecklistItems((prev) =>
+                                prev.map((c, i) => (i === idx ? { ...c, done: checked } : c))
+                              );
+                            }}
+                          />
+                          <span>{chk.text}</span>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 {/* Blockers */}
                 <div>
                   <label className="form-group-label" htmlFor="progress-blockers-input" style={{ color: blockersVal ? "#dc2626" : "inherit" }}>
@@ -427,6 +561,12 @@ export default function UserAssignedTasks({ onTasksChanged }: UserAssignedTasksP
                     Reporting a blocker will notify your administrator.
                   </span>
                 </div>
+
+                {progressError && (
+                  <div className="assigned-inline-error" role="alert">
+                    {progressError}
+                  </div>
+                )}
               </div>
 
               <div className="planova-modal-footer">
@@ -494,6 +634,12 @@ export default function UserAssignedTasks({ onTasksChanged }: UserAssignedTasksP
                   ))
                 )}
               </div>
+
+              {discussionError && (
+                <div className="assigned-inline-error" role="alert">
+                  {discussionError}
+                </div>
+              )}
 
               <div className="discussion-input-box">
                 <input

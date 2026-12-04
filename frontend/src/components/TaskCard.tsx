@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import type { Task, TaskStatus } from "../types/task";
 import {
   ChartBarIcon,
@@ -27,6 +27,7 @@ interface TaskCardProps {
   onToggleSubtask?: (task: Task, subtaskId: number) => void;
   selected?: boolean;
   onToggleSelect?: (taskId: number) => void;
+  reviewActions?: ReactNode;
 }
 
 export default function TaskCard({
@@ -40,6 +41,7 @@ export default function TaskCard({
   onToggleSubtask,
   selected = false,
   onToggleSelect,
+  reviewActions,
 }: TaskCardProps) {
   const [subtasksExpanded, setSubtasksExpanded] = useState(false);
   const isDone = task.status === "Completed";
@@ -299,6 +301,11 @@ export default function TaskCard({
               ))}
             </ul>
           </div>
+        )}
+
+        {/* T-004 Optional Review Actions Slot */}
+        {reviewActions && (
+          <div className="task-review-actions-slot">{reviewActions}</div>
         )}
       </div>
 

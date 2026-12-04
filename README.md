@@ -3,9 +3,13 @@
 > **Organize Smarter. Achieve More.**  
 > Full-Stack Task & Productivity Platform — Group 5
 
-Planova is a full-stack task management and smart productivity web application built with **React, TypeScript, Vite, FastAPI, SQLAlchemy, and MySQL / TiDB Cloud**. It features user authentication with profile editing, role-based access control (User and Admin portals), personal and team dashboards, interactive Kanban boards, schedule calendars, recurring tasks with daily completion history and skip/pause/reschedule controls, a 30-day Trash & Restore bin, a dedicated Habit Tracker, preset/snooze/recurring reminders, bulk task actions, cycle-safe task dependencies, subtask checklists with inline quick-toggle, custom tags, audit activity histories, and customizable user preferences with dark mode support.
+Planova is a full-stack task management and smart productivity web application built with **React, TypeScript, Vite, FastAPI, SQLAlchemy, and MySQL / MariaDB / TiDB Cloud**. It features user authentication with profile editing, role-based access control (User and Admin portals), personal and team collaboration workflows, a **Task Completion Feedback & Admin Review System (`T-004`)**, interactive Kanban boards, schedule calendars, recurring tasks with daily completion history and skip/pause/reschedule controls, a 30-day Trash & Restore bin, a dedicated Habit Tracker, preset/snooze/recurring reminders, bulk task actions, cycle-safe task dependencies, subtask checklists with inline quick-toggle, custom tags, audit activity histories, and customizable user preferences with dark mode support.
 
-For complete upgrade architecture, migration/rollback details (`v4`–`v8`), and teammate setup instructions (Scenarios A–D), see [docs/PRODUCTIVITY_UPGRADE.md](docs/PRODUCTIVITY_UPGRADE.md).
+For upgrade history (`v4`–`v8`), see [docs/PRODUCTIVITY_UPGRADE.md](docs/PRODUCTIVITY_UPGRADE.md). For Task 4 contract, guides, test report, and release notes, see:
+- [docs/T004_CONTRACT.md](docs/T004_CONTRACT.md) — Approved T-004 technical specification
+- [docs/T004_USER_GUIDE.md](docs/T004_USER_GUIDE.md) — User & Administrator review workflow guide
+- [docs/T004_TEST_REPORT.md](docs/T004_TEST_REPORT.md) — Complete QA, InnoDB concurrency, and browser test evidence
+- [docs/T004_RELEASE_NOTES.md](docs/T004_RELEASE_NOTES.md) — Release summary, contributors, and deployment boundaries
 
 ---
 
@@ -31,12 +35,17 @@ todo-app-project-5/
 │   │   │                   # TaskWorkspace, KanbanBoard, TaskCalendar, TaskFormModal,
 │   │   │                   # TaskHistoryModal, HabitTrackerView, TrashView, Icons,
 │   │   │                   # AdminDashboard, AdminUserManagement, AdminTaskOverview,
-│   │   │                   # AdminTaskAssignments, UserAssignedTasks, SettingsView,
-│   │   │                   # NotificationBell, NotificationToast)
+│   │   │                   # AdminTaskAssignments, AdminReviewCenter, AdminReviewDetailModal,
+│   │   │                   # UserAssignedTasks, MyReviews, ReviewHistoryModal,
+│   │   │                   # ReviewSubmitModal, ReviewTargetActions, ReviewStatusBadge,
+│   │   │                   # SettingsView, NotificationBell, NotificationToast)
+│   │   ├── hooks/          # Custom hooks (including batched useReviewStatuses)
+│   │   ├── utils/          # Allowlisted review notification deep-link parser
 │   │   ├── context/        # Auth and theme context providers
-│   │   ├── styles/         # Global typography, color variables, and layouts
-│   │   ├── types/          # TypeScript contracts and interfaces
-│   │   └── *API.ts         # Type-safe API client services
+│   │   ├── styles/         # Global typography, color variables, and responsive layouts
+│   │   ├── types/          # TypeScript contracts (including review.ts DTOs)
+│   │   └── *API.ts         # Type-safe API client services (including reviewAPI.ts)
+│   ├── scripts/            # Browser & safety QA suites (verify_t004_live_e2e.py, etc.)
 │   ├── .env.example        # Frontend environment template
 │   └── package.json        # Frontend dependencies and scripts
 │
@@ -44,25 +53,30 @@ todo-app-project-5/
 │   ├── app/
 │   │   ├── database/       # SQLAlchemy engine and session factory
 │   │   ├── dependencies/   # Auth and DB dependency injection
-│   │   ├── models/         # SQLAlchemy ORM models (User, Task, Category, Recurrence,
-│   │   │                   # Habit, Dependency, Subtask, Tag, Reminder, Notification, etc.)
+│   │   ├── models/         # SQLAlchemy ORM models (including TaskReviewSubmission,
+│   │   │                   # TaskReviewFeedback for T-004)
 │   │   ├── routes/         # API controllers (auth, tasks, recurrences, trash, habits,
-│   │   │                   # reminders, notifications, bulk, dependencies, team_tasks, admin)
-│   │   ├── schemas/        # Pydantic v2 validation contracts
-│   │   ├── services/       # Business logic, security, locking, and cycle safety
+│   │   │                   # reminders, notifications, bulk, dependencies, team_tasks,
+│   │   │                   # admin, user_reviews, admin_reviews)
+│   │   ├── schemas/        # Pydantic v2 validation contracts (including review.py)
+│   │   ├── services/       # Business logic, InnoDB locking, review serialization & notifications
 │   │   └── utils/          # Recurrence schedule & streak calculators
-│   ├── scripts/            # DB init/migrations, admin CLI, and automated verification suites
+│   ├── scripts/            # DB init/migrations, admin CLI, and T-004 / regression suites
 │   ├── .env.example        # Backend environment template
 │   ├── requirements.txt    # Python dependencies
 │   └── main.py             # FastAPI application entrypoint
 │
 ├── database/               # Database schemas, versioned migrations, and rollbacks
 │   ├── schema.sql          # Initial database schema (users, categories, tasks)
-│   ├── migrations/         # Incremental migrations (v2 through v8)
-│   └── rollbacks/          # Phase rollback scripts (v4 through v8)
+│   ├── migrations/         # Incremental migrations (v2 through v9)
+│   └── rollbacks/          # Phase rollback scripts (v4 through v9)
 │
-├── docs/                   # Upgrade & technical documentation
-│   └── PRODUCTIVITY_UPGRADE.md
+├── docs/                   # Technical contract, guides, QA evidence & release notes
+│   ├── PRODUCTIVITY_UPGRADE.md
+│   ├── T004_CONTRACT.md
+│   ├── T004_USER_GUIDE.md
+│   ├── T004_TEST_REPORT.md
+│   └── T004_RELEASE_NOTES.md
 │
 ├── .gitignore              # Git ignore rules
 └── README.md               # Project documentation and setup guide
@@ -89,14 +103,36 @@ Ensure you have the following installed on your machine:
    ```bash
    mysql -u root -p
    ```
-3. Initialize the base schema and apply all incremental migrations (`v2`–`v8`) without losing existing data using the idempotent initializer after creating `fastapi-backend/.env` (always test on a local database before running against TiDB Cloud):
+3. Initialize the base schema and apply all incremental migrations (`v2`–`v9`) without losing existing data using the idempotent initializer after creating `fastapi-backend/.env` (**test on a verified local database such as `planova_t004_test` first**; T-004 `v9` has been verified on **MariaDB 10.4.32 InnoDB**, and has not yet been applied to Oracle MySQL 8 or TiDB Cloud):
    ```bash
    cd fastapi-backend
    python scripts/init_cloud_db.py --env .env
    ```
    Or apply SQL files directly with `python scripts/run_migrations.py`.
 
-All 20 application and migration-tracking tables (`users`, `categories`, `tasks`, `subtasks`, `tags`, `task_tags`, `reminders`, `notifications`, `task_activity_logs`, `user_preferences`, `team_tasks`, `task_assignments`, `assignment_discussions`, `task_recurrence_rules`, `task_occurrences`, `task_occurrence_subtask_states`, `habits`, `habit_logs`, `task_dependencies`, `schema_migrations`) will be created and verified. See [docs/PRODUCTIVITY_UPGRADE.md](docs/PRODUCTIVITY_UPGRADE.md) for the complete migration, rollback, and teammate upgrade guide.
+All **22 application and migration-tracking tables** (`users`, `categories`, `tasks`, `subtasks`, `tags`, `task_tags`, `reminders`, `notifications`, `task_activity_logs`, `user_preferences`, `team_tasks`, `task_assignments`, `assignment_discussions`, `task_recurrence_rules`, `task_occurrences`, `task_occurrence_subtask_states`, `habits`, `habit_logs`, `task_dependencies`, `task_review_submissions`, `task_review_feedback`, `schema_migrations`) will be created and verified.
+
+#### Rolling Back T-004 (`v9`) Safely (Disposable Databases Only)
+> **Warning:** Rolling back `v9` drops `task_review_feedback` and `task_review_submissions` destructively. Test rollbacks **only** against an isolated disposable local database:
+```bash
+mysql -u <user> -p planova_t004_test < ../database/rollbacks/v9_rollback_task_review.sql
+```
+
+#### Dedicated T-004 Disposable Test Database Setup
+Create a dedicated local schema (`planova_t004_test`) and initialize `v1`–`v9`:
+```sql
+CREATE DATABASE IF NOT EXISTS planova_t004_test CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+```
+Point a separate local `.env.test` configuration at it (never commit real passwords or point disposable test suites at `todo_app` or TiDB Cloud):
+```env
+DB_HOST=localhost
+DB_PORT=3306
+DB_USER=your_local_test_user
+DB_PASSWORD=your_local_test_password
+DB_NAME=planova_t004_test
+DB_SSL=false
+T004_DISPOSABLE_TEST_DB=1
+```
 
 ---
 
@@ -218,16 +254,48 @@ python scripts/test_step9_security_and_e2e.py
 ### Frontend TypeScript Verification & Production Build
 ```bash
 cd frontend
-npx tsc --noEmit
+npx tsc -p tsconfig.app.json --noEmit
+npx tsc -p tsconfig.node.json --noEmit
 npm run build
 ```
+
+### Task 4 (`T-004`) Review System Suites & Live End-to-End QA
+With `.env.test` pointing exclusively at your local disposable `planova_t004_test` (MariaDB InnoDB) with `T004_DISPOSABLE_TEST_DB=1`:
+```bash
+cd fastapi-backend
+python scripts/test_t004_foundation.py
+python scripts/test_t004_schema.py --env .env.test
+RUN_MYSQL_T004_TESTS=1 python scripts/test_t004_user_api.py
+RUN_MYSQL_T004_TESTS=1 python scripts/test_t004_admin_api.py
+```
+From the repository root, run the frontend/admin verification suites and the hardened live Playwright stack (requiring explicit disposable authorization):
+```bash
+python frontend/scripts/test_t004_e2e_safety.py
+python frontend/scripts/verify_t004_live_e2e.py --allow-disposable-db
+node frontend/scripts/verify_t004_admin_ui.mjs
+python frontend/scripts/test_t004_phase2a.py http://localhost:5173/login
+```
+
+---
+
+## Task 4 Technical Architecture (`T-004`)
+
+- **Review Target Identities:** `{ "target_type": "task" | "occurrence" | "assignment", "target_id": number }`. Recurring parent IDs and shared `team_task_id` values are never used as submission targets for occurrences or assignments.
+- **Lifecycle & Snapshots:** Unsubmitted (`null`) -> `pending_review` -> `approved` | `rejected` (terminal) or `changes_requested` -> new attempt `N+1`. Every submission captures an immutable `source_snapshot` JSON object (`task_review_submissions`) paired 1:1 with `task_review_feedback`.
+- **9 Review Endpoints:**
+  - User routes (`/api/reviews`): `POST /submit`, `GET /me`, `GET /history/{target_type}/{target_id}`, `POST /statuses`
+  - Admin routes (`/api/admin/reviews`): `GET /`, `GET /stats`, `GET /{submission_id}`, `GET /{submission_id}/history`, `POST /{submission_id}/decision`
+- **Authorization & Concurrency:** Self-review is blocked; assignment reviews are restricted strictly to captured `assigned_admin_id`. Submissions, decisions, feedback, and `Notification` inserts share single InnoDB transactions with `SELECT ... FOR UPDATE` row locking and unique constraint `uq_review_target_attempt` (preventing duplicate submissions and returning `409 Conflict` on concurrent races).
 
 ---
 
 ## Authors & Contributions (Group 5)
 
-- **Nitish Gupta** — Full-stack integration, security hardening, landing page, routing, modal audit, and documentation.
-- **Sarthak Santosh Kene** — Database design, SQL schemas, foreign key relationships, and migration architecture.
-- **Sanyukta** — Task form modal, input validation, subtasks, tags, and form logic.
-- **Ishwari** — Task workspace, dashboard views, task cards, and category organization.
-- **Sanskruti** — Navigation, layout components, sidebar, and theme coordination.
+- **Nitish Banshilal Gupta (`NitishAwesome`, Group 5 Leader)** — Full-stack architecture, T-004 shared contract & foundation, notification deep-linking, batched `useReviewStatuses` hook, user API compatibility fixes, full application wiring, responsive shell/navbar polish, safety guard suite, live E2E Playwright QA, and release documentation.
+- **Sarthak Santosh Kene (`sarthak-kene-2007`)** — Database architecture, SQL schemas, migrations `v1`–`v9`, rollbacks, ORM models (`TaskReviewSubmission`, `TaskReviewFeedback`), and `test_t004_schema.py`.
+- **Mohan** — Initial task/admin APIs and initial T-004 user submission backend (`PR #13`), later updated for contract compatibility and InnoDB locking by Nitish.
+- **Md Rehan (`MdRehan76`)** — T-004 admin review backend APIs, object-level reviewer authorization, and InnoDB concurrency verification (`PR #12`).
+- **Sanskruti (`sanskruti1404`)** — Navigation, layout shell, `AdminReviewCenter`, and `AdminReviewDetailModal`.
+- **Sanyukta Ugale** — Task form modal, submission UI components (`ReviewSubmitModal`, `ReviewTargetActions`, `ReviewSubmit.css`), and feedback updates (`PR #11`).
+- **Ishwari (`Ishwari25beit-25`)** — Workspace UI, dashboard views, `MyReviews`, and `ReviewHistoryModal` (`PR #10`).
+- **Nilam** — Assigned QA verification & user docs role; standalone QA artifacts (`test_t004_e2e.py`, `docs/T004_TEST_REPORT.md`, `docs/T004_USER_GUIDE.md`) remained undelivered at release freeze and were completed by Nitish.

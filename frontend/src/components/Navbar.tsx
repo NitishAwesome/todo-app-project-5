@@ -1,12 +1,14 @@
 import { useState, useEffect } from "react";
 import { useAuth } from "../context/AuthContext";
 import { preferenceApi } from "../productivityAPI";
+import type { Notification } from "../types/productivity";
 import NotificationBell from "./NotificationBell";
 
 interface NavbarProps {
   onToggleMobile?: () => void;
   onAddTask?: () => void;
   onNotificationClick?: (taskId?: number | null) => void;
+  onReviewNotificationClick?: (notification: Notification) => void;
   activeTab?: string;
 }
 
@@ -14,6 +16,7 @@ export default function Navbar({
   onToggleMobile,
   onAddTask,
   onNotificationClick,
+  onReviewNotificationClick,
   activeTab = "tasks",
 }: NavbarProps) {
   const { user, logout } = useAuth();
@@ -58,14 +61,26 @@ export default function Navbar({
         return "User Management";
       case "admin-tasks":
         return "System Task Registry";
+      case "admin-assignments":
+        return "Task Assignments";
+      case "admin-reviews":
+        return "Task Reviews";
       case "dashboard":
         return "Dashboard Overview";
+      case "assigned-to-me":
+        return "Assigned to Me";
+      case "my-reviews":
+        return "My Reviews";
       case "kanban":
         return "Kanban Board";
       case "calendar":
         return "Calendar & Deadlines";
+      case "habits":
+        return "Habit Tracker";
       case "completed":
         return "Completed Tasks";
+      case "trash":
+        return "Trash & Restore";
       case "settings":
         return "Settings & Preferences";
       case "tasks":
@@ -109,11 +124,17 @@ export default function Navbar({
       <div className="navbar-right">
         {/* Quick Add Task Action Button */}
         {onAddTask && (
-          <button type="button" className="navbar-btn-add" onClick={onAddTask}>
-            <svg fill="none" viewBox="0 0 24 24" strokeWidth="2.5" stroke="currentColor">
+          <button
+            type="button"
+            className="navbar-btn-add"
+            onClick={onAddTask}
+            aria-label="Add Task"
+            title="Add Task"
+          >
+            <svg fill="none" viewBox="0 0 24 24" strokeWidth="2.5" stroke="currentColor" aria-hidden="true">
               <path strokeLinecap="round" strokeLinejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
             </svg>
-            <span>Add Task</span>
+            <span className="navbar-btn-label">Add Task</span>
           </button>
         )}
 
@@ -136,8 +157,13 @@ export default function Navbar({
           )}
         </button>
 
-        {/* In-App Notifications Bell (Step 7) */}
-        <NotificationBell onNotificationClick={onNotificationClick} />
+        {/* In-App Notifications Bell (Step 7 & T-004 Review Routing) */}
+        <NotificationBell
+          onNotificationClick={onNotificationClick}
+          onReviewNotificationClick={onReviewNotificationClick}
+          userRole={user?.role}
+          accountKey={user?.id ?? null}
+        />
 
         <div className="navbar-divider" aria-hidden="true" />
 
@@ -163,14 +189,14 @@ export default function Navbar({
           title="Sign out of Planova"
           aria-label="Sign out of your account"
         >
-          <svg fill="none" viewBox="0 0 24 24" strokeWidth="2" stroke="currentColor">
+          <svg fill="none" viewBox="0 0 24 24" strokeWidth="2" stroke="currentColor" aria-hidden="true">
             <path
               strokeLinecap="round"
               strokeLinejoin="round"
               d="M15.75 9V5.25A2.25 2.25 0 0013.5 3h-6a2.25 2.25 0 00-2.25 2.25v13.5A2.25 2.25 0 007.5 21h6a2.25 2.25 0 002.25-2.25V15m3 0l3-3m0 0l-3-3m3 3H9"
             />
           </svg>
-          <span>Logout</span>
+          <span className="navbar-btn-label">Logout</span>
         </button>
       </div>
     </header>

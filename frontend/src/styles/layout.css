@@ -511,7 +511,41 @@
   }
 
   .navbar {
-    padding: 0 16px;
+    height: auto;
+    min-height: var(--navbar-height);
+    padding: 8px 16px;
+    gap: 10px;
+  }
+
+  .navbar-left {
+    min-width: 0;
+    flex: 1 1 auto;
+    gap: 10px;
+  }
+
+  .mobile-toggle-btn {
+    min-width: 38px;
+    min-height: 38px;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .navbar-breadcrumb {
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+
+  .navbar-breadcrumb-active {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .navbar-right {
+    gap: 8px;
+    flex-shrink: 0;
   }
 
   .navbar-user-meta {
@@ -520,6 +554,56 @@
 
   .app-content {
     padding: 20px 16px;
+  }
+}
+
+@media (max-width: 640px) {
+  .navbar {
+    padding: 8px 10px;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .navbar-breadcrumb-root,
+  .navbar-breadcrumb-separator,
+  .navbar-divider {
+    display: none;
+  }
+
+  .navbar-breadcrumb-active {
+    font-size: 0.96rem;
+  }
+
+  .navbar-right {
+    gap: 4px;
+    flex-wrap: wrap;
+    max-width: 100%;
+  }
+
+  .navbar-user-profile {
+    padding: 2px;
+  }
+
+  .mobile-toggle-btn,
+  .navbar-btn-theme,
+  .navbar-btn-add,
+  .navbar-btn-logout {
+    min-width: 40px;
+    min-height: 40px;
+    padding: 8px;
+    justify-content: center;
+  }
+
+  .navbar-btn-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
   }
 }
 

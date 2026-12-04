@@ -1,0 +1,294 @@
+/* Scoped Planova Task 4 Submission Modal & Target Actions styles */
+
+.t004-target-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+}
+
+.t004-action-btn {
+  min-height: 40px;
+}
+
+.t004-target-status-text {
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.t004-target-error {
+  font-size: 13px;
+  color: var(--danger-text);
+  overflow-wrap: anywhere;
+}
+
+.t004-submit-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1050;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(15, 23, 42, 0.6);
+}
+
+.t004-submit-modal {
+  width: 100%;
+  max-width: 540px;
+  max-height: 90vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-xl);
+}
+
+.t004-submit-modal:focus {
+  outline: none;
+}
+
+.t004-submit-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 20px 24px 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+.t004-submit-heading {
+  min-width: 0;
+  flex: 1;
+}
+
+.t004-submit-heading h2 {
+  margin: 0 0 6px;
+  font-size: 20px;
+  color: var(--text);
+}
+
+.t004-submit-subtitle {
+  margin: 0 0 10px;
+  color: var(--text-secondary);
+  font-size: 14px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.t004-submit-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.t004-submit-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.t004-submit-close {
+  min-width: 40px;
+  min-height: 40px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.t004-submit-close:hover:not(:disabled) {
+  border-color: var(--primary);
+  color: var(--primary);
+  background: var(--surface-hover);
+}
+
+.t004-submit-form {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.t004-submit-body {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 16px 24px;
+}
+
+.t004-submit-info,
+.t004-submit-feedback,
+.t004-submit-retention-note {
+  margin: 0 0 16px;
+  padding: 12px;
+  border-radius: var(--radius);
+  background: var(--surface-subtle);
+  color: var(--text-secondary);
+  border: 1px solid var(--border);
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.t004-submit-feedback {
+  background: var(--warning-light);
+  color: var(--warning-text);
+  border-color: var(--warning);
+  border-left: 3px solid var(--warning);
+}
+
+.t004-submit-feedback strong {
+  display: block;
+  margin-bottom: 4px;
+}
+
+.t004-submit-feedback p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.t004-submit-group {
+  margin-bottom: 16px;
+}
+
+.t004-submit-label {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.t004-submit-required {
+  color: var(--danger);
+}
+
+.t004-submit-optional {
+  font-weight: 400;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.t004-submit-input,
+.t004-submit-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  font-family: var(--font-family);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.t004-submit-input {
+  min-height: 42px;
+}
+
+.t004-submit-textarea {
+  min-height: 120px;
+  resize: vertical;
+}
+
+.t004-submit-char-count {
+  margin-top: 6px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  text-align: right;
+}
+
+.t004-submit-alert {
+  margin: 14px 0 0;
+  padding: 12px;
+  border-radius: var(--radius);
+  font-size: 14px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.t004-submit-alert p {
+  margin: 0;
+}
+
+.t004-submit-alert--error {
+  background: var(--danger-light);
+  color: var(--danger-text);
+  border: 1px solid var(--danger);
+}
+
+.t004-submit-alert--success {
+  background: var(--success-light);
+  color: var(--success-text);
+  border: 1px solid var(--success);
+}
+
+.t004-submit-conflict-btn {
+  margin-top: 10px;
+  min-height: 40px;
+}
+
+.t004-submit-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 14px 24px;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.t004-submit-actions .btn {
+  min-height: 42px;
+}
+
+.t004-submit-modal button:focus-visible,
+.t004-submit-modal input:focus-visible,
+.t004-submit-modal textarea:focus-visible,
+.t004-target-actions button:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+
+@media (max-width: 600px) {
+  .t004-submit-header,
+  .t004-submit-body,
+  .t004-submit-actions {
+    padding-left: 16px;
+    padding-right: 16px;
+  }
+
+  .t004-submit-actions {
+    flex-direction: column-reverse;
+  }
+
+  .t004-submit-actions .btn {
+    width: 100%;
+    min-height: 44px;
+  }
+
+  .t004-target-actions {
+    width: 100%;
+  }
+
+  .t004-action-btn {
+    min-height: 44px;
+  }
+}

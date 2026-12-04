@@ -11,6 +11,10 @@ import AdminDashboard from "./components/AdminDashboard";
 import AdminUserManagement from "./components/AdminUserManagement";
 import AdminTaskOverview from "./components/AdminTaskOverview";
 import AdminTaskAssignments from "./components/AdminTaskAssignments";
+import AdminReviewCenter from "./components/AdminReviewCenter";
+import MyReviews from "./components/MyReviews";
+import ReviewSubmitModal from "./components/ReviewSubmitModal";
+import ReviewHistoryModal from "./components/ReviewHistoryModal";
 import UserAssignedTasks from "./components/UserAssignedTasks";
 import NotificationToast from "./components/NotificationToast";
 import SettingsView from "./components/SettingsView";
@@ -20,6 +24,7 @@ import HabitTrackerView from "./components/HabitTrackerView";
 import { taskApi } from "./taskAPI";
 import { teamApi } from "./teamAPI";
 import { preferenceApi } from "./productivityAPI";
+import { parseReviewNotificationDestination } from "./utils/reviewNavigation";
 
 function getInitialRoute() {
   const path = window.location.pathname.toLowerCase();
@@ -54,6 +59,7 @@ function getInitialRoute() {
 function AuthenticatedApp({ onNavigateHome }) {
   const { user, isAuthenticated, isLoading } = useAuth();
   const isAdmin = user?.role === "Admin";
+  const reviewAccountScope = user ? `${user.id}:${user.role}` : "anonymous";
 
   const [activeTab, setActiveTab] = useState(() => (isAdmin ? "admin-dashboard" : "dashboard"));
   const [formOpen, setFormOpen] = useState(false);
@@ -61,6 +67,44 @@ function AuthenticatedApp({ onNavigateHome }) {
   const [initialDueDate, setInitialDueDate] = useState(null);
   const [initialStatus, setInitialStatus] = useState("Pending");
   const [refreshKey, setRefreshKey] = useState(0);
+  const [reviewRefreshSignal, setReviewRefreshSignal] = useState(0);
+  const [reviewModalState, setReviewModalState] = useState(null);
+  const [reviewSuccessNotice, setReviewSuccessNotice] = useState(null);
+  const [pendingAdminReviewState, setPendingAdminReviewState] = useState(null);
+  const [pendingUserReviewState, setPendingUserReviewState] = useState(null);
+
+  const activeReviewModal =
+    reviewModalState && reviewModalState.scope === reviewAccountScope
+      ? reviewModalState
+      : null;
+
+  const activeReviewNotice =
+    reviewSuccessNotice && reviewSuccessNotice.scope === reviewAccountScope
+      ? reviewSuccessNotice.message
+      : "";
+
+  const scopedAdminReviewId =
+    isAdmin &&
+    pendingAdminReviewState &&
+    pendingAdminReviewState.scope === reviewAccountScope &&
+    Number.isSafeInteger(pendingAdminReviewState.reviewId) &&
+    pendingAdminReviewState.reviewId > 0
+      ? pendingAdminReviewState.reviewId
+      : undefined;
+
+  const scopedUserReviewTarget =
+    pendingUserReviewState &&
+    pendingUserReviewState.scope === reviewAccountScope
+      ? pendingUserReviewState.target
+      : undefined;
+
+  // Clear all review modals, notices, and deep-links cleanly on account switch or logout
+  useEffect(() => {
+    setReviewModalState(null);
+    setReviewSuccessNotice(null);
+    setPendingAdminReviewState(null);
+    setPendingUserReviewState(null);
+  }, [reviewAccountScope]);
 
   // Apply saved theme immediately on mount
   useEffect(() => {
@@ -191,6 +235,7 @@ function AuthenticatedApp({ onNavigateHome }) {
   // Open task directly from notification bell click
   const handleNotificationClick = async (taskId) => {
     if (!taskId) return;
+    setReviewModalState(null);
     try {
       const task = await taskApi.getById(taskId);
       if (task) {
@@ -200,6 +245,93 @@ function AuthenticatedApp({ onNavigateHome }) {
       setActiveTab("tasks");
     }
   };
+
+  // Safe review notification navigation (strictly allowlisted destinations & role checks)
+  const handleReviewNotificationClick = useCallback(
+    (notification) => {
+      const destination = parseReviewNotificationDestination(notification, {
+        userRole: user?.role ?? null,
+      });
+      if (!destination) return;
+
+      setReviewModalState(null);
+
+      if (destination.tab === "admin-reviews") {
+        if (!isAdmin) return;
+        setPendingAdminReviewState({
+          scope: reviewAccountScope,
+          reviewId: destination.initialReviewId,
+        });
+        setActiveTab("admin-reviews");
+        return;
+      }
+
+      if (destination.tab === "my-reviews") {
+        setPendingUserReviewState({
+          scope: reviewAccountScope,
+          target: destination.initialTarget,
+        });
+        setActiveTab("my-reviews");
+      }
+    },
+    [isAdmin, reviewAccountScope, user?.role]
+  );
+
+  const handleOpenReviewSubmit = useCallback(
+    (target, title, latest) => {
+      setReviewSuccessNotice(null);
+      setReviewModalState({
+        scope: reviewAccountScope,
+        mode: "submit",
+        target,
+        title,
+        latest: latest ?? null,
+      });
+    },
+    [reviewAccountScope]
+  );
+
+  const handleOpenReviewHistory = useCallback(
+    (target) => {
+      setReviewModalState({
+        scope: reviewAccountScope,
+        mode: "history",
+        target,
+      });
+    },
+    [reviewAccountScope]
+  );
+
+  const handleCloseReviewModal = useCallback(() => {
+    setReviewModalState(null);
+  }, []);
+
+  const handleReviewSubmitted = useCallback(
+    (submittedItem) => {
+      setReviewModalState(null);
+      setReviewRefreshSignal((n) => n + 1);
+      setReviewSuccessNotice({
+        scope: reviewAccountScope,
+        message: `Submitted "${submittedItem.title}" for review (Attempt #${submittedItem.attempt_number}).`,
+      });
+    },
+    [reviewAccountScope]
+  );
+
+  const handleClearAdminReviewId = useCallback(() => {
+    setPendingAdminReviewState(null);
+  }, []);
+
+  const handleClearUserReviewTarget = useCallback(() => {
+    setPendingUserReviewState(null);
+  }, []);
+
+  const handleSelectTab = useCallback((nextTab) => {
+    setReviewModalState(null);
+    setPendingAdminReviewState(null);
+    setPendingUserReviewState(null);
+    setActiveTab(nextTab);
+  }, []);
 
   // Close the form
   const handleClose = () => {
@@ -216,6 +348,10 @@ function AuthenticatedApp({ onNavigateHome }) {
 
   // Quick status toggle directly from the Dashboard
   const handleDashboardStatusChange = async (task, newStatus) => {
+    const completingOcc =
+      task.is_recurring && newStatus === "Completed" && task.active_occurrence
+        ? task.active_occurrence
+        : null;
     try {
       const updated = await taskApi.update(task.id, {
         status: newStatus,
@@ -225,6 +361,17 @@ function AuthenticatedApp({ onNavigateHome }) {
       });
       setDashTasks((prev) => prev.map((t) => (t.id === task.id ? updated : t)));
       setRefreshKey((prev) => prev + 1);
+      if (completingOcc) {
+        setReviewSuccessNotice({
+          scope: reviewAccountScope,
+          message: `Completed "${task.title}" (${completingOcc.scheduled_date}). Check My Tasks History for review status.`,
+        });
+      } else if (newStatus === "Completed") {
+        setReviewSuccessNotice({
+          scope: reviewAccountScope,
+          message: `Completed "${task.title}". Open My Tasks or Completed to view or submit if eligible.`,
+        });
+      }
     } catch (err) {
       if (err?.status === 409 && newStatus === "Completed") {
         const override = window.confirm(
@@ -249,11 +396,31 @@ function AuthenticatedApp({ onNavigateHome }) {
   return (
     <Layout
       activeTab={activeTab}
-      onSelectTab={setActiveTab}
+      onSelectTab={handleSelectTab}
       onAddTask={() => handleAdd()}
       onNotificationClick={handleNotificationClick}
+      onReviewNotificationClick={handleReviewNotificationClick}
       onNavigateHome={onNavigateHome}
     >
+      {/* Centralized T-004 Review Submission Success Announcement */}
+      {activeReviewNotice && (
+        <div
+          className="workspace-banner workspace-banner-success"
+          role="status"
+          aria-live="polite"
+          style={{ marginBottom: "1rem" }}
+        >
+          <span>{activeReviewNotice}</span>
+          <button
+            type="button"
+            onClick={() => setReviewSuccessNotice(null)}
+            aria-label="Dismiss review submission notice"
+          >
+            &times;
+          </button>
+        </div>
+      )}
+
       {/* ================= ADMIN VIEWS (Protected) ================= */}
 
       {/* Admin Tab 1: System Admin Dashboard */}
@@ -279,6 +446,15 @@ function AuthenticatedApp({ onNavigateHome }) {
       {/* Admin Tab 4: Team Task Assignments */}
       {activeTab === "admin-assignments" && isAdmin && (
         <AdminTaskAssignments />
+      )}
+
+      {/* Admin Tab 5: T-004 Task Reviews (Admin Only) */}
+      {activeTab === "admin-reviews" && isAdmin && (
+        <AdminReviewCenter
+          key={reviewAccountScope}
+          initialReviewId={scopedAdminReviewId}
+          onClearInitialReviewId={handleClearAdminReviewId}
+        />
       )}
 
       {/* ================= PERSONAL WORKSPACE VIEWS ================= */}
@@ -348,6 +524,9 @@ function AuthenticatedApp({ onNavigateHome }) {
             onEdit={handleEdit}
             onAddTask={() => handleAdd()}
             initialStatusFilter="All"
+            onOpenReviewSubmit={handleOpenReviewSubmit}
+            onOpenReviewHistory={handleOpenReviewHistory}
+            reviewRefreshSignal={reviewRefreshSignal}
           />
         </>
       )}
@@ -431,13 +610,32 @@ function AuthenticatedApp({ onNavigateHome }) {
             onEdit={handleEdit}
             onAddTask={() => handleAdd()}
             initialStatusFilter="Completed"
+            onOpenReviewSubmit={handleOpenReviewSubmit}
+            onOpenReviewHistory={handleOpenReviewHistory}
+            reviewRefreshSignal={reviewRefreshSignal}
           />
         </>
       )}
 
       {/* Tab: Assigned to Me (Enterprise Team Collaboration) */}
       {activeTab === "assigned-to-me" && (
-        <UserAssignedTasks onTasksChanged={handleSaved} />
+        <UserAssignedTasks
+          onTasksChanged={handleSaved}
+          onOpenReviewSubmit={handleOpenReviewSubmit}
+          onOpenReviewHistory={handleOpenReviewHistory}
+          reviewRefreshSignal={reviewRefreshSignal}
+        />
+      )}
+
+      {/* Tab: My Reviews (T-004 User Feedback & History) */}
+      {activeTab === "my-reviews" && (
+        <MyReviews
+          key={reviewAccountScope}
+          initialTarget={scopedUserReviewTarget}
+          onClearInitialTarget={handleClearUserReviewTarget}
+          onOpenReviewSubmit={handleOpenReviewSubmit}
+          reviewRefreshSignal={reviewRefreshSignal}
+        />
       )}
 
       {/* Tab 6: Settings & Preferences (Step 7) */}
@@ -447,6 +645,9 @@ function AuthenticatedApp({ onNavigateHome }) {
 
       {/* Real-time Notification Popups */}
       <NotificationToast
+        userRole={user?.role}
+        accountKey={user?.id ?? null}
+        onReviewNotificationClick={handleReviewNotificationClick}
         onNavigateToTask={(taskId, assignmentId) => {
           if (assignmentId) {
             setActiveTab("assigned-to-me");
@@ -455,6 +656,27 @@ function AuthenticatedApp({ onNavigateHome }) {
           }
         }}
       />
+
+      {/* Centralized Single-Host T-004 Review Submission / History Modals */}
+      {activeReviewModal?.mode === "submit" && (
+        <ReviewSubmitModal
+          key={`submit-${reviewAccountScope}-${activeReviewModal.target.target_type}-${activeReviewModal.target.target_id}-${activeReviewModal.latest?.id ?? "none"}`}
+          target={activeReviewModal.target}
+          title={activeReviewModal.title}
+          latest={activeReviewModal.latest}
+          onClose={handleCloseReviewModal}
+          onSubmitted={handleReviewSubmitted}
+        />
+      )}
+
+      {activeReviewModal?.mode === "history" && (
+        <ReviewHistoryModal
+          key={`history-${reviewAccountScope}-${activeReviewModal.target.target_type}-${activeReviewModal.target.target_id}`}
+          target={activeReviewModal.target}
+          onClose={handleCloseReviewModal}
+          onResubmit={handleOpenReviewSubmit}
+        />
+      )}
 
       {/* Add / Edit Task Modal (Sanyukta & Step 7 Smart Features) */}
       <TaskFormModal

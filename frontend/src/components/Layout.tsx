@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import type { Notification } from "../types/productivity";
 import Navbar from "./Navbar";
 import Sidebar from "./Sidebar";
 import "../styles/layout.css";
@@ -9,6 +10,7 @@ interface LayoutProps {
   onSelectTab?: (tab: string) => void;
   onAddTask?: () => void;
   onNotificationClick?: (taskId?: number | null) => void;
+  onReviewNotificationClick?: (notification: Notification) => void;
   onNavigateHome?: () => void;
 }
 
@@ -18,6 +20,7 @@ export default function Layout({
   onSelectTab,
   onAddTask,
   onNotificationClick,
+  onReviewNotificationClick,
   onNavigateHome,
 }: LayoutProps) {
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -47,6 +50,7 @@ export default function Layout({
           onToggleMobile={() => setMobileOpen(!mobileOpen)}
           onAddTask={onAddTask}
           onNotificationClick={onNotificationClick}
+          onReviewNotificationClick={onReviewNotificationClick}
         />
         <main className="app-content">{children}</main>
       </div>

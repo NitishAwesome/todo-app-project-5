@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Planova T-004 Admin Review Verification Harness</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module">
+      import React from "react";
+      import { createRoot } from "react-dom/client";
+      import "./src/styles/global.css";
+      import AdminReviewHarness from "./src/components/AdminReviewCenter.harness.tsx";
+
+      const params = new URLSearchParams(window.location.search);
+      const theme = params.get("theme") === "dark" ? "dark" : "light";
+      document.documentElement.setAttribute("data-theme", theme);
+
+      createRoot(document.getElementById("root")).render(
+        React.createElement(AdminReviewHarness)
+      );
+    </script>
+  </body>
+</html>

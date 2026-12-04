@@ -1,10 +1,15 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useAuth } from "../context/AuthContext";
+import { useReviewStatuses } from "../hooks/useReviewStatuses";
+import { reviewApi } from "../reviewAPI";
 import { taskApi, categoryApi } from "../taskAPI";
 import { subtaskApi, tagApi } from "../productivityAPI";
 import { recurrenceApi } from "../recurrenceAPI";
 import { trashApi } from "../trashAPI";
 import type { Task, TaskStatus, Category } from "../types/task";
 import type { Tag } from "../types/productivity";
+import type { ReviewItem, ReviewTarget } from "../types/review";
+import ReviewTargetActions from "./ReviewTargetActions";
 import TaskCard from "./TaskCard";
 import TaskToolbar, {
   DEFAULT_FILTERS,
@@ -21,13 +26,24 @@ interface TaskWorkspaceProps {
   onEdit: (task: Task) => void;
   onAddTask?: () => void;
   initialStatusFilter?: StatusFilter;
+  onOpenReviewSubmit?: (
+    target: ReviewTarget,
+    title: string,
+    latest: ReviewItem | null
+  ) => void;
+  onOpenReviewHistory?: (target: ReviewTarget) => void;
+  reviewRefreshSignal?: number;
 }
 
 export default function TaskWorkspace({
   onEdit,
   onAddTask,
   initialStatusFilter,
+  onOpenReviewSubmit,
+  onOpenReviewHistory,
+  reviewRefreshSignal,
 }: TaskWorkspaceProps) {
+  const { user } = useAuth();
   const [tasks, setTasks] = useState<Task[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [tags, setTags] = useState<Tag[]>([]);
@@ -50,6 +66,43 @@ export default function TaskWorkspace({
     scope: "series" | "occurrence";
     occurrenceId?: number | null;
   } | null>(null);
+
+  // T-004: 1-click shortcut to submit a just-completed task/occurrence directly from the workspace banner
+  const [quickReviewBanner, setQuickReviewBanner] = useState<{
+    target: ReviewTarget;
+    title: string;
+    latest: ReviewItem | null;
+    ctaLabel: string;
+  } | null>(null);
+  const bannerTimerRef = useRef<number | null>(null);
+  const bannerRequestSeqRef = useRef(0);
+
+  const scheduleBannerClear = useCallback((ms: number) => {
+    if (bannerTimerRef.current !== null) {
+      window.clearTimeout(bannerTimerRef.current);
+    }
+    bannerTimerRef.current = window.setTimeout(() => {
+      setActionSuccess("");
+      setUndoTarget(null);
+      setQuickReviewBanner(null);
+      bannerTimerRef.current = null;
+    }, ms);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (bannerTimerRef.current !== null) {
+        window.clearTimeout(bannerTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    bannerRequestSeqRef.current += 1;
+    setQuickReviewBanner(null);
+    setUndoTarget(null);
+    setActionSuccess("");
+  }, [user?.id]);
 
   // Phase 5: Bulk Selection & Toolbar state
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
@@ -156,10 +209,121 @@ export default function TaskWorkspace({
     return map;
   }, [categories]);
 
+  const resolveQuickReviewBanner = useCallback(
+    async (
+      target: ReviewTarget,
+      targetTitle: string,
+      taskDisplayTitle: string,
+      occDate?: string
+    ) => {
+      if (!onOpenReviewSubmit) return;
+      const reqSeq = ++bannerRequestSeqRef.current;
+      const baseSuccess = occDate
+        ? `Completed "${taskDisplayTitle}" (${occDate}).`
+        : `Completed "${taskDisplayTitle}". Great work!`;
+
+      setQuickReviewBanner(null);
+      setActionSuccess(
+        occDate
+          ? `${baseSuccess} Checking review status...`
+          : baseSuccess
+      );
+      scheduleBannerClear(5000);
+
+      try {
+        const res = await reviewApi.getStatuses([target]);
+        if (bannerRequestSeqRef.current !== reqSeq) {
+          return;
+        }
+        const matchedEntry = Array.isArray(res?.items)
+          ? res.items.find(
+              (entry) =>
+                entry.target_type === target.target_type &&
+                entry.target_id === target.target_id
+            )
+          : undefined;
+        if (!matchedEntry) {
+          // Unknown status: keep quick-submit disabled.
+          setQuickReviewBanner(null);
+          setActionSuccess(
+            occDate
+              ? `${baseSuccess} Open History to check review status.`
+              : baseSuccess
+          );
+          scheduleBannerClear(5000);
+          return;
+        }
+
+        const latest = matchedEntry.latest ?? null;
+        if (latest === null) {
+          setQuickReviewBanner({
+            target,
+            title: targetTitle,
+            latest: null,
+            ctaLabel: occDate
+              ? `Submit occurrence (${occDate}) for review`
+              : "Submit for review",
+          });
+          setActionSuccess(
+            occDate
+              ? `${baseSuccess} Ready to submit this occurrence for review.`
+              : baseSuccess
+          );
+          scheduleBannerClear(10000);
+        } else if (latest.review_status === "changes_requested") {
+          setQuickReviewBanner({
+            target,
+            title: targetTitle,
+            latest,
+            ctaLabel: occDate
+              ? `Resubmit occurrence (${occDate}) for review`
+              : "Resubmit for review",
+          });
+          setActionSuccess(
+            occDate
+              ? `${baseSuccess} Admin requested changes — ready to resubmit.`
+              : `${baseSuccess} Admin requested changes — ready to resubmit.`
+          );
+          scheduleBannerClear(10000);
+        } else {
+          // pending_review, approved, or rejected: never enable quick submit/resubmit.
+          setQuickReviewBanner(null);
+          const statusNote =
+            latest.review_status === "pending_review"
+              ? "Review is already pending."
+              : latest.review_status === "approved"
+                ? "Already approved by admin."
+                : "Review is finalized (Rejected).";
+          setActionSuccess(`${baseSuccess} ${statusNote}`);
+          scheduleBannerClear(5000);
+        }
+      } catch {
+        if (bannerRequestSeqRef.current !== reqSeq) {
+          return;
+        }
+        // Authoritative lookup failed (unknown status): never assume submittable.
+        setQuickReviewBanner(null);
+        setActionSuccess(
+          occDate
+            ? `${baseSuccess} Could not verify review status — check History.`
+            : baseSuccess
+        );
+        scheduleBannerClear(5000);
+      }
+    },
+    [onOpenReviewSubmit, scheduleBannerClear]
+  );
+
   // Handle status update (e.g. checkbox or status select)
   async function handleStatusChange(task: Task, status: TaskStatus) {
+    bannerRequestSeqRef.current += 1;
     setActionError("");
     setActionSuccess("");
+    setQuickReviewBanner(null);
+    const completingOcc =
+      task.is_recurring && status === "Completed" && task.active_occurrence
+        ? task.active_occurrence
+        : null;
     try {
       const updated = await taskApi.update(task.id, {
         status,
@@ -168,12 +332,27 @@ export default function TaskWorkspace({
           : {}),
       });
       setTasks((prev) => prev.map((t) => (t.id === task.id ? updated : t)));
-      setActionSuccess(
-        status === "Completed"
-          ? `Completed "${task.title}". Great work!`
-          : `Moved "${task.title}" to ${status}.`
-      );
-      setTimeout(() => setActionSuccess(""), 3500);
+      if (completingOcc && onOpenReviewSubmit) {
+        await resolveQuickReviewBanner(
+          { target_type: "occurrence", target_id: completingOcc.id },
+          completingOcc.title_override || task.title,
+          task.title,
+          completingOcc.scheduled_date
+        );
+      } else if (!task.is_recurring && status === "Completed" && onOpenReviewSubmit) {
+        await resolveQuickReviewBanner(
+          { target_type: "task", target_id: task.id },
+          task.title,
+          task.title
+        );
+      } else {
+        setActionSuccess(
+          status === "Completed"
+            ? `Completed "${task.title}". Great work!`
+            : `Moved "${task.title}" to ${status}.`
+        );
+        scheduleBannerClear(3500);
+      }
     } catch (e) {
       const errWithStatus = e as Error & { status?: number };
       if (errWithStatus.status === 409 && status === "Completed") {
@@ -187,8 +366,16 @@ export default function TaskWorkspace({
               force_override: true,
             });
             setTasks((prev) => prev.map((t) => (t.id === task.id ? updated : t)));
-            setActionSuccess(`Completed "${task.title}" (dependency override applied).`);
-            setTimeout(() => setActionSuccess(""), 3500);
+            if (!task.is_recurring && onOpenReviewSubmit) {
+              await resolveQuickReviewBanner(
+                { target_type: "task", target_id: task.id },
+                task.title,
+                task.title
+              );
+            } else {
+              setActionSuccess(`Completed "${task.title}" (dependency override applied).`);
+              scheduleBannerClear(3500);
+            }
             return;
           } catch (ovErr) {
             setActionError(ovErr instanceof Error ? ovErr.message : "Override failed");
@@ -389,6 +576,32 @@ export default function TaskWorkspace({
     });
   }, [tasks, filters]);
 
+  // T-004: Batched review status lookup for visible non-recurring tasks
+  const taskReviewTargets = useMemo<ReviewTarget[]>(() => {
+    return visibleTasks
+      .filter((t) => !t.is_recurring)
+      .map((t) => ({ target_type: "task" as const, target_id: t.id }));
+  }, [visibleTasks]);
+
+  const {
+    loading: reviewStatusesLoading,
+    error: reviewStatusesError,
+    refresh: refreshTaskReviewStatuses,
+    getStatus: getTaskReviewStatus,
+  } = useReviewStatuses(taskReviewTargets, {
+    enabled:
+      Boolean(user) &&
+      Boolean(onOpenReviewSubmit) &&
+      taskReviewTargets.length > 0,
+    accountKey: user?.id ?? null,
+  });
+
+  useEffect(() => {
+    if (reviewRefreshSignal && reviewRefreshSignal > 0) {
+      refreshTaskReviewStatuses();
+    }
+  }, [reviewRefreshSignal, refreshTaskReviewStatuses]);
+
   // Loading state
   if (loading) {
     return (
@@ -425,7 +638,22 @@ export default function TaskWorkspace({
       {actionSuccess && (
         <div className="workspace-banner workspace-banner-success" role="status">
           <span>{actionSuccess}</span>
-          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+            {quickReviewBanner && onOpenReviewSubmit && (
+              <button
+                type="button"
+                className="btn btn-primary"
+                style={{ padding: "4px 12px", fontSize: "0.8rem" }}
+                onClick={() => {
+                  const item = quickReviewBanner;
+                  setActionSuccess("");
+                  setQuickReviewBanner(null);
+                  onOpenReviewSubmit(item.target, item.title, item.latest);
+                }}
+              >
+                {quickReviewBanner.ctaLabel}
+              </button>
+            )}
             {undoTarget && (
               <button
                 type="button"
@@ -441,6 +669,7 @@ export default function TaskWorkspace({
               onClick={() => {
                 setActionSuccess("");
                 setUndoTarget(null);
+                setQuickReviewBanner(null);
               }}
             >
               &times;
@@ -680,21 +909,46 @@ export default function TaskWorkspace({
         </div>
       ) : (
         <ul className="planova-tasks-list" aria-label="Tasks list">
-          {visibleTasks.map((task) => (
-            <TaskCard
-              key={task.id}
-              task={task}
-              categoriesMap={categoriesMap}
-              onStatusChange={handleStatusChange}
-              onDelete={handleDelete}
-              onEdit={onEdit}
-              onViewHistory={(t) => setHistoryTaskId(t.id)}
-              onSkipOccurrence={handleSkipOccurrence}
-              onToggleSubtask={handleToggleSubtask}
-              selected={selectedIds.includes(task.id)}
-              onToggleSelect={toggleSelectTask}
-            />
-          ))}
+          {visibleTasks.map((task) => {
+            const isEligiblePersonalTarget =
+              !task.is_recurring &&
+              Boolean(onOpenReviewSubmit) &&
+              Boolean(onOpenReviewHistory);
+
+            return (
+              <TaskCard
+                key={task.id}
+                task={task}
+                categoriesMap={categoriesMap}
+                onStatusChange={handleStatusChange}
+                onDelete={handleDelete}
+                onEdit={onEdit}
+                onViewHistory={(t) => setHistoryTaskId(t.id)}
+                onSkipOccurrence={handleSkipOccurrence}
+                onToggleSubtask={handleToggleSubtask}
+                selected={selectedIds.includes(task.id)}
+                onToggleSelect={toggleSelectTask}
+                reviewActions={
+                  isEligiblePersonalTarget ? (
+                    <ReviewTargetActions
+                      target={{ target_type: "task", target_id: task.id }}
+                      title={task.title}
+                      completed={task.status === "Completed"}
+                      latest={getTaskReviewStatus({
+                        target_type: "task",
+                        target_id: task.id,
+                      })}
+                      loading={reviewStatusesLoading}
+                      error={reviewStatusesError ?? undefined}
+                      onRefresh={refreshTaskReviewStatuses}
+                      onSubmit={onOpenReviewSubmit!}
+                      onViewFeedback={onOpenReviewHistory!}
+                    />
+                  ) : undefined
+                }
+              />
+            );
+          })}
         </ul>
       )}
 
@@ -704,6 +958,9 @@ export default function TaskWorkspace({
         taskId={historyTaskId}
         onClose={() => setHistoryTaskId(null)}
         onChanged={loadData}
+        onOpenReviewSubmit={onOpenReviewSubmit}
+        onOpenReviewHistory={onOpenReviewHistory}
+        reviewRefreshSignal={reviewRefreshSignal}
       />
     </div>
   );
