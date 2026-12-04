@@ -820,9 +820,145 @@ def _run_browser_worker(fixture_json: str, app_url: str, api_url: str) -> int:
         personal_card = page.locator("li.planova-task-card", has_text=personal_title)
         expect(personal_card).to_be_visible()
         assert personal_card.get_by_role("button", name="Submit for review").count() == 0
+        # Check quick-submit banner appears ONLY after authoritative check for Completed personal task
         personal_card.locator("button.task-checkbox").click()
         expect(personal_card.get_by_role("button", name="Submit for review")).to_be_visible(timeout=10000)
         expect(personal_card.locator(".t004-review-badge")).to_have_text("Not submitted")
+        quick_banner_btn = page.locator(".workspace-banner-success button", has_text="Submit for review")
+        expect(quick_banner_btn).to_be_visible(timeout=10000)
+
+        # Quick-submit banner on recurring occurrence completion must query authoritative status
+        # (never assume latest: null, and block pending_review/approved/rejected/unknown).
+        today_str = date.today().isoformat()
+        ux_rec_create = page.request.post(
+            f"{api_url}/api/tasks/",
+            headers={"Authorization": f"Bearer {user_token}"},
+            data={
+                "title": "E2E Recurring UX Quick Banner",
+                "description": "Recurring task for quick-submit authoritative lookup verification",
+                "status": "Pending",
+                "priority": "Medium",
+                "due_date": today_str,
+                "recurrence": {
+                    "frequency": "daily",
+                    "interval_value": 1,
+                    "start_date": today_str,
+                    "timezone": "UTC",
+                    "end_type": "never",
+                },
+            },
+        )
+        assert ux_rec_create.status in (200, 201), f"Failed creating UX recurring task: {ux_rec_create.text()}"
+        ux_rec_task = ux_rec_create.json()
+        page.reload(wait_until="networkidle")
+        open_tab(page, "My Tasks")
+        ux_rec_card = page.locator("li.planova-task-card", has_text="E2E Recurring UX Quick Banner")
+        expect(ux_rec_card).to_be_visible(timeout=10000)
+        ux_rec_card.locator("button.task-checkbox").click()
+        ux_occ_banner_btn = page.locator(".workspace-banner-success button", has_text="Submit occurrence")
+        expect(ux_occ_banner_btn).to_be_visible(timeout=10000)
+        ux_occ_banner_btn.click()
+        submit_modal = page.locator(".t004-submit-modal")
+        expect(submit_modal).to_be_visible(timeout=5000)
+        submit_modal.locator("#t004-submit-notes").fill("Recurring occurrence quick-submit attempt 1.")
+        submit_modal.get_by_role("button", name="Submit for Review").click()
+        expect(submit_modal).to_be_hidden(timeout=10000)
+
+        # Unknown / failed / pending_review / approved / rejected must NEVER enable recurring quick-submit banner
+        cors_headers = {
+            "Access-Control-Allow-Origin": "*",
+            "Access-Control-Allow-Headers": "Authorization, Content-Type",
+            "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+        }
+
+        def _build_dynamic_occ_mock(mock_status: str | None):
+            def _handler(route):
+                if route.request.method == "OPTIONS":
+                    route.fulfill(status=204, headers=cors_headers)
+                    return
+                if mock_status == "error":
+                    route.fulfill(
+                        status=500,
+                        headers=cors_headers,
+                        content_type="application/json",
+                        body='{"detail":"Simulated lookup outage"}',
+                    )
+                    return
+                if mock_status == "unknown":
+                    route.fulfill(
+                        status=200,
+                        headers=cors_headers,
+                        content_type="application/json",
+                        body='{"items":[]}',
+                    )
+                    return
+                body_json = route.request.post_data_json or {}
+                tgt = (body_json.get("targets") or [{}])[0]
+                occ_id = tgt.get("target_id", 1)
+                latest_obj = {
+                    "id": 9990,
+                    "target_type": "occurrence",
+                    "target_id": occ_id,
+                    "submitted_by": 1,
+                    "submitter_name": "E2E User",
+                    "title": "E2E Recurring UX Quick Banner",
+                    "source_snapshot": {
+                        "description": None,
+                        "instructions": None,
+                        "priority": "Medium",
+                        "due_date": today_str,
+                        "completed_at": None,
+                        "task_id": ux_rec_task["id"],
+                        "team_task_id": None,
+                        "occurrence_date": today_str,
+                        "checklist": [],
+                    },
+                    "completion_notes": "Attempt 1",
+                    "proof_url": None,
+                    "review_status": mock_status,
+                    "attempt_number": 1,
+                    "submitted_at": "2026-12-04T00:00:00Z",
+                    "feedback": None,
+                }
+                route.fulfill(
+                    status=200,
+                    headers=cors_headers,
+                    content_type="application/json",
+                    body=json.dumps({"items": [{"target_type": "occurrence", "target_id": occ_id, "latest": latest_obj}]}),
+                )
+            return _handler
+
+        for blocked_status, expected_msg in (
+            ("unknown", "Open History to check review status."),
+            ("error", "Could not verify review status"),
+            ("pending_review", "Review is already pending."),
+            ("approved", "Already approved by admin."),
+            ("rejected", "Review is finalized (Rejected)."),
+        ):
+            # Reopen today's occurrence via UI back to Pending first
+            ux_rec_card.locator("button.task-checkbox").click()
+            ws_banner = page.locator(".planova-task-workspace .workspace-banner-success")
+            expect(ws_banner).to_contain_text("Moved", timeout=10000)
+
+            handler = _build_dynamic_occ_mock(blocked_status)
+            page.route("**/api/reviews/statuses", handler)
+            ux_rec_card.locator("button.task-checkbox").click()
+            expect(ws_banner).to_contain_text(expected_msg, timeout=10000)
+            assert ws_banner.locator("button", has_text=re.compile("Submit|Resubmit", re.I)).count() == 0
+            page.unroute("**/api/reviews/statuses", handler)
+            console_errors[:] = [c for c in console_errors if "500" not in c]
+
+        # Changes requested on recurring occurrence -> reopen then complete with mock -> enables "Resubmit occurrence (...)"
+        ux_rec_card.locator("button.task-checkbox").click()
+        ws_banner = page.locator(".planova-task-workspace .workspace-banner-success")
+        expect(ws_banner).to_contain_text("Moved", timeout=10000)
+        changes_handler = _build_dynamic_occ_mock("changes_requested")
+        page.route("**/api/reviews/statuses", changes_handler)
+        ux_rec_card.locator("button.task-checkbox").click()
+        expect(ws_banner.locator("button", has_text="Resubmit occurrence")).to_be_visible(timeout=10000)
+        page.unroute("**/api/reviews/statuses", changes_handler)
+        ws_banner.locator("button", has_text="×").click()
+        personal_card = page.locator("li.planova-task-card", has_text=personal_title)
 
         # Desktop 1440x900 light screenshot
         assert_no_full_page_overflow(page, "user-tasks-1440x900-light-submit-cta")
@@ -888,6 +1024,33 @@ def _run_browser_worker(fixture_json: str, app_url: str, api_url: str) -> int:
         open_tab(page, "Assigned to Me")
         assign_card = page.locator(".assigned-card", has_text=assignment_title)
         expect(assign_card).to_be_visible(timeout=10000)
+
+        # Verify assignment checklist persistence & progress sync (<100% disables submit + shows hint)
+        assign_card.locator("button", has_text=re.compile("^Update$", re.I)).first.click()
+        progress_modal = page.locator(".planova-modal-box", has_text="Update Task Progress")
+        expect(progress_modal).to_be_visible(timeout=5000)
+        progress_modal.locator("select#progress-status-select").select_option("InProgress")
+        assert progress_modal.locator("#progress-slider").input_value() != "100"
+        chk_box = progress_modal.locator(".assigned-checklist-item input[type='checkbox']").first
+        expect(chk_box).to_be_checked()
+        chk_box.uncheck()
+        progress_modal.get_by_role("button", name="Save Progress").click()
+        expect(progress_modal).to_be_hidden(timeout=10000)
+        expect(assign_card).to_contain_text("90%", timeout=10000)
+        assert assign_card.get_by_role("button", name="Submit for review").count() == 0
+
+        # Re-open modal -> verify unchecked persisted -> restore checklist + 100% Completed -> submit
+        assign_card.locator("button", has_text=re.compile("^Update$", re.I)).first.click()
+        expect(progress_modal).to_be_visible(timeout=5000)
+        chk_box2 = progress_modal.locator(".assigned-checklist-item input[type='checkbox']").first
+        expect(chk_box2).not_to_be_checked()
+        chk_box2.check()
+        progress_modal.locator("select#progress-status-select").select_option("Completed")
+        assert progress_modal.locator("#progress-slider").input_value() == "100"
+        progress_modal.get_by_role("button", name="Save Progress").click()
+        expect(progress_modal).to_be_hidden(timeout=10000)
+        expect(assign_card.get_by_role("button", name="Submit for review")).to_be_visible(timeout=10000)
+
         assign_card.get_by_role("button", name="Submit for review").click()
         expect(submit_modal).to_be_visible(timeout=5000)
         submit_modal.locator("#t004-submit-notes").fill("Team assignment 100% completed and tested.")
@@ -970,13 +1133,28 @@ def _run_browser_worker(fixture_json: str, app_url: str, api_url: str) -> int:
             ).click()
             expect(admin_modal).to_be_visible(timeout=10000)
 
-        # Request Changes
+        # Request Changes + verify "Next Pending" transitions cleanly to next pending submission
         admin_modal.locator('input[name="t004-admin-decision"][value="changes_requested"]').check()
         admin_modal.locator("#t004-admin-comments").fill("Please include exact verification benchmark numbers.")
         admin_modal.locator(".t004-admin-modal-footer button.t004-admin-btn--primary").click()
         expect(admin_modal.locator(".t004-admin-banner--success")).to_be_visible(timeout=10000)
+        next_pending_btn = admin_modal.locator(".t004-admin-modal-footer button", has_text="Next Pending")
+        expect(next_pending_btn).to_be_visible(timeout=10000)
+        next_pending_btn.click()
+        expect(admin_modal.locator("#t004-admin-modal-title")).not_to_have_text(personal_title, timeout=10000)
+        expect(admin_modal.locator("#t004-admin-comments")).to_have_value("")
         admin_modal.locator(".t004-admin-modal-close").click()
         expect(admin_modal).to_be_hidden(timeout=5000)
+
+        # Verify KPI button toggles against real backend queue & stats
+        kpi_buttons = page.locator("button.t004-admin-kpi-card")
+        expect(kpi_buttons).to_have_count(4, timeout=10000)
+        assert kpi_buttons.nth(0).get_attribute("aria-pressed") == "true"
+        kpi_buttons.nth(2).click()  # Changes requested
+        assert kpi_buttons.nth(2).get_attribute("aria-pressed") == "true"
+        expect(page.locator(".t004-admin-table tbody tr", has_text=personal_title)).to_be_visible(timeout=10000)
+        kpi_buttons.nth(0).click()  # Back to Pending Review
+        assert kpi_buttons.nth(0).get_attribute("aria-pressed") == "true"
 
         # Reject candidate + confirm inline confirmation
         page.locator(".t004-admin-table tbody tr", has_text=reject_title).first.get_by_role(
@@ -1009,7 +1187,7 @@ def _run_browser_worker(fixture_json: str, app_url: str, api_url: str) -> int:
         logout_ui(page)
 
         # ------------------------------------------------------------------
-        # User A: Feedback Notification (#3), Terminal Lock (#7), Resubmission (#4)
+        # User A: Feedback Notification (#3), Terminal Lock (#7), Direct Resubmission Eligibility + Resubmission (#4)
         # ------------------------------------------------------------------
         login_ui(page, user_a)
         page.locator("button.notif-bell-btn").first.click()
@@ -1021,6 +1199,60 @@ def _run_browser_worker(fixture_json: str, app_url: str, api_url: str) -> int:
         expect(hist_modal).to_contain_text("Please include exact verification benchmark numbers.")
         hist_modal.locator("button.t004-history-close-icon").click()
 
+        # Reopen personal_title -> verify MyReviews & ReviewHistoryModal block invalid resubmit + show clear guidance
+        open_tab(page, "My Tasks")
+        personal_card = page.locator("li.planova-task-card", has_text=personal_title)
+        personal_card.locator("button.task-checkbox").click()
+        expect(page.locator(".workspace-banner-success")).to_be_visible(timeout=10000)
+
+        open_tab(page, "My Reviews")
+        personal_rev_row = page.locator(".t004-my-reviews tbody tr", has_text=personal_title).first
+        expect(personal_rev_row.locator(".t004-my-reviews-ineligible-note")).to_contain_text("reopened", timeout=10000)
+        assert personal_rev_row.locator(".t004-my-reviews-resubmit-btn").count() == 0
+
+        personal_rev_row.get_by_role("button", name="View feedback").click()
+        expect(hist_modal).to_be_visible(timeout=10000)
+        expect(hist_modal).to_contain_text("Cannot resubmit yet:", timeout=10000)
+        assert hist_modal.locator(".t004-history-resubmit-btn").count() == 0
+        hist_modal.locator("button.t004-history-close-icon").click()
+
+        # Trash personal_title -> verify deleted/trashed guidance + backend authoritative 409, then restore from Trash
+        task_reviews_list = page.request.get(
+            f"{api_url}/api/reviews/me?target_type=task",
+            headers={"Authorization": f"Bearer {user_a_tok}"},
+        ).json()["items"]
+        personal_id = next(item["target_id"] for item in task_reviews_list if item["title"] == personal_title)
+        trash_resp = page.request.delete(
+            f"{api_url}/api/tasks/{personal_id}",
+            headers={"Authorization": f"Bearer {user_a_tok}"},
+        )
+        assert trash_resp.status == 200
+        page.locator(".t004-my-reviews-refresh").click()
+        expect(personal_rev_row.locator(".t004-my-reviews-ineligible-note")).to_contain_text("Trash", timeout=10000)
+        assert personal_rev_row.locator(".t004-my-reviews-resubmit-btn").count() == 0
+
+        trash_submit = page.request.post(
+            f"{api_url}/api/reviews/submit",
+            headers={"Authorization": f"Bearer {user_a_tok}"},
+            data={"target_type": "task", "target_id": personal_id, "completion_notes": "Should fail while in trash"},
+        )
+        assert trash_submit.status == 409, f"Expected authoritative 409 on trashed task, got {trash_submit.status}"
+
+        restore_resp = page.request.post(
+            f"{api_url}/api/trash/{personal_id}/restore",
+            headers={"Authorization": f"Bearer {user_a_tok}"},
+        )
+        assert restore_resp.status == 200
+
+        # Backend must also remain authoritative and reject direct POST while reopened (HTTP 409)
+        direct_reopen_submit = page.request.post(
+            f"{api_url}/api/reviews/submit",
+            headers={"Authorization": f"Bearer {user_a_tok}"},
+            data={"target_type": "task", "target_id": personal_id, "completion_notes": "Should fail while reopened"},
+        )
+        assert direct_reopen_submit.status == 409, f"Expected authoritative 409 on reopened task, got {direct_reopen_submit.status}"
+
+        # Complete personal_title again -> direct resubmit from MyReviews / ReviewHistoryModal becomes available
         open_tab(page, "My Tasks")
         reject_card = page.locator("li.planova-task-card", has_text=reject_title)
         expect(reject_card.locator(".t004-review-badge")).to_have_text("Rejected", timeout=10000)
@@ -1028,7 +1260,16 @@ def _run_browser_worker(fixture_json: str, app_url: str, api_url: str) -> int:
         assert reject_card.get_by_role("button", name="Resubmit for review").count() == 0
 
         personal_card = page.locator("li.planova-task-card", has_text=personal_title)
-        personal_card.get_by_role("button", name="Resubmit for review").click()
+        personal_card.locator("button.task-checkbox").click()
+        expect(personal_card.get_by_role("button", name="Resubmit for review")).to_be_visible(timeout=10000)
+
+        open_tab(page, "My Reviews")
+        personal_rev_row = page.locator(".t004-my-reviews tbody tr", has_text=personal_title).first
+        expect(personal_rev_row.locator(".t004-my-reviews-resubmit-btn")).to_be_visible(timeout=10000)
+        personal_rev_row.get_by_role("button", name="View feedback").click()
+        expect(hist_modal).to_be_visible(timeout=10000)
+        hist_modal.locator(".t004-history-resubmit-btn").click()
+        expect(hist_modal).to_be_hidden(timeout=5000)
         expect(submit_modal).to_be_visible(timeout=5000)
         expect(submit_modal.locator(".t004-submit-feedback")).to_contain_text(
             "Please include exact verification benchmark numbers."
@@ -1037,11 +1278,12 @@ def _run_browser_worker(fixture_json: str, app_url: str, api_url: str) -> int:
         submit_modal.locator("#t004-submit-proof").fill("https://example.com/e2e/attempt-2")
         submit_modal.get_by_role("button", name="Resubmit for Review").click()
         expect(submit_modal).to_be_hidden(timeout=10000)
+        open_tab(page, "My Tasks")
         expect(personal_card.locator(".t004-review-badge")).to_have_text("Pending review", timeout=10000)
         logout_ui(page)
 
         # ------------------------------------------------------------------
-        # Admin A: Approve Attempt #2 + Occurrence + Assignment (#5)
+        # Admin A: Approve Attempt #2 + Occurrence + Assignment (#5) & Snapshot Checklist
         # ------------------------------------------------------------------
         login_ui(page, admin_a)
         open_tab(page, "Task Reviews")
@@ -1050,6 +1292,9 @@ def _run_browser_worker(fixture_json: str, app_url: str, api_url: str) -> int:
             expect(row).to_be_visible(timeout=10000)
             row.get_by_role("button", name="Review").click()
             expect(admin_modal).to_be_visible(timeout=10000)
+            if target_row_title == assignment_title:
+                expect(admin_modal.locator(".t004-admin-checklist-item")).to_contain_text("Finish implementation", timeout=5000)
+                expect(admin_modal.locator(".t004-admin-checklist-state--done")).to_have_text("Done", timeout=5000)
             admin_modal.locator('input[name="t004-admin-decision"][value="approved"]').check()
             admin_modal.locator("#t004-admin-comments").fill(f"Verified and approved: {target_row_title}")
             admin_modal.locator(".t004-admin-modal-footer button.t004-admin-btn--primary").click()

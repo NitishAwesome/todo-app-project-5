@@ -345,6 +345,24 @@
   color: #ffffff !important;
 }
 
+.t004-my-reviews-checking {
+  font-size: 12px;
+  color: var(--text-secondary);
+  align-self: center;
+}
+
+.t004-my-reviews-ineligible-note {
+  display: inline-block;
+  max-width: 260px;
+  padding: 6px 10px;
+  border-radius: var(--radius);
+  background: var(--warning-light);
+  color: var(--warning-text);
+  border: 1px solid var(--warning);
+  font-size: 12px;
+  line-height: 1.35;
+}
+
 .t004-history-guidance--danger {
   background: var(--danger-light);
   color: var(--danger-text);

@@ -364,12 +364,12 @@ function AuthenticatedApp({ onNavigateHome }) {
       if (completingOcc) {
         setReviewSuccessNotice({
           scope: reviewAccountScope,
-          message: `Completed "${task.title}" (${completingOcc.scheduled_date}). You can submit this occurrence from My Tasks.`,
+          message: `Completed "${task.title}" (${completingOcc.scheduled_date}). Check My Tasks History for review status.`,
         });
       } else if (newStatus === "Completed") {
         setReviewSuccessNotice({
           scope: reviewAccountScope,
-          message: `Completed "${task.title}". Open My Tasks or Completed to submit for review.`,
+          message: `Completed "${task.title}". Open My Tasks or Completed to view or submit if eligible.`,
         });
       }
     } catch (err) {

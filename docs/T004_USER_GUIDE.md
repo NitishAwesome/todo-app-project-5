@@ -17,7 +17,8 @@ The review workflow operates strictly on **completed** work across three indepen
 
 ### 2. Explicit Submission (Never Automatic)
 - Marking a task, occurrence, or assignment `Completed` updates its status badge cleanly without automatically submitting it for review.
-- Unsubmitted completed items show a **Not submitted** badge alongside a **Submit for review** button.
+- Completing a personal task or active recurring occurrence in **My Tasks** queries the authoritative review status first and displays a 1-click **Submit / Resubmit** shortcut in the completion banner only when eligible (`null` or `changes_requested`); `pending_review`, `approved`, `rejected`, or unknown statuses never show a quick-submit button.
+- Unsubmitted completed items show a **Not submitted** badge alongside a **Submit for review** button (Team Assignments also require `100%` progress; updated interactively with **Assignment Checklist** toggles and synced progress controls in **Assigned to Me**).
 - Incomplete targets show **Not submitted** without a submission button.
 - If review statuses are still loading or failed to load (unknown state), submission remains disabled and displays a **Retry** control.
 
@@ -41,7 +42,7 @@ Clicking **Submit for review** opens the **Submit for review** modal (`ReviewSub
 - When an administrator selects **Request Changes** (`changes_requested`):
   - The target displays a **Changes requested** badge and enables **Resubmit for review**.
   - Reopening the source task or updating progress to address feedback never erases prior attempts.
-  - Clicking **Resubmit for review** opens the modal pre-populated with the previous reviewer's comments for context and creates **Attempt #N+1** (`pending_review`) with a fresh snapshot and updated notes.
+  - Clicking **Resubmit for review** from the task/occurrence/assignment, directly from the **Resubmit** button in **My Reviews**, or inside **Review history** verifies live source eligibility first (if the underlying task/occurrence was reopened, moved to Trash/deleted, or assignment progress dropped below `100%`, clear inline guidance replaces the submit action), then opens the modal pre-populated with previous reviewer comments to create **Attempt #N+1** (`pending_review`).
 
 ### 7. Approval & Rejection Outcomes
 - **Approved (`approved`):** Terminal acceptance of the submitted attempt snapshot; no further submissions are required or permitted for that target.
@@ -61,9 +62,10 @@ Clicking **Submit for review** opens the **Submit for review** modal (`ReviewSub
 - Standard users cannot see **Task Reviews** in navigation and receive HTTP `403 Forbidden` if requesting `/api/admin/reviews*` directly.
 
 ### 2. Queue KPIs, Search, Filters & Pagination
-- **KPI Summary Cards:** Displays counts across visible **submission attempts** (`Pending Review`, `Approved`, `Changes Requested`, `Rejected`).
+- **Clickable KPI Summary Cards:** Displays counts across visible **submission attempts** (`Pending Review`, `Approved`, `Changes Requested`, `Rejected`). Each KPI card toggles the queue status filter (`aria-pressed`) cleanly.
 - **Toolbar:** Supports debounced search by task title or submitter name, filter by review status (defaults to `Pending review`, with `All statuses` option), and filter by task type (`Personal task`, `Recurring occurrence`, `Team assignment`).
 - Desktop viewports render an aligned data table (`>= 900px`); tablet/mobile viewports (`<= 899px`) render responsive stacked cards with full-width **Review** / **View** actions.
+- After recording a decision inside **Admin Review Detail**, a **Next Pending** action appears when another `pending_review` item is present in the queue so admins can triage back-to-back without reopening the table.
 
 ### 3. Inspecting Submission Snapshots & Inline History
 - Clicking **Review** (on `pending_review`) or **View** (on finalized attempts) opens the **Admin Review Detail Modal**.

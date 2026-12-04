@@ -3,7 +3,7 @@
 - **Project:** Planova — Smart Task Management (Group 5)
 - **Feature Milestone:** Task 4 (`T-004`) — Task Completion Feedback & Admin Review System
 - **Release Target:** `develop/task-004` -> `main` (PR title: `feat(t004): complete task feedback and admin review system`)
-- **Verified Local Database Engine:** MariaDB `10.4.32-MariaDB` (InnoDB) via disposable `planova_t004_test`
+- **Verified Local Database Engine:** MariaDB `10.4.32-MariaDB` (InnoDB) via disposable `planova_t004_test` & `planova_t004_e2e_test`
 
 ---
 
@@ -19,10 +19,11 @@
    - Enforces owner scoping, active-admin checks, self-review exclusion, captured `assigned_admin_id` isolation for assignments, immutable `source_snapshot` creation, InnoDB row-locked submission/decision concurrency guards (`SELECT ... FOR UPDATE`), unique constraint `uq_review_target_attempt`, and atomic transaction-bound notifications.
 
 3. **Frontend User & Admin Modules:**
-   - **Submission UI:** `ReviewSubmitModal`, `ReviewTargetActions`, `ReviewStatusBadge`
-   - **User Feedback Portal:** `MyReviews`, `ReviewHistoryModal`
-   - **Admin Review Portal:** `AdminReviewCenter`, `AdminReviewDetailModal`
-   - **Application Wiring:** Batched status hook (`useReviewStatuses`), centralized single-dialog orchestration (`App.jsx`), navigation & deep links (`Sidebar.tsx`, `Navbar.tsx`, `NotificationBell.tsx`, `NotificationToast.tsx`, `reviewNavigation.ts`), and responsive/dark-mode fixes across desktop (`1440x900`, `1024x768`), tablet (`768x1024`), and mobile (`390x844`).
+   - **Submission UI:** `ReviewSubmitModal`, `ReviewTargetActions`, `ReviewStatusBadge`, authoritative completion banner quick-submit lookup (`TaskWorkspace.tsx`), and live source eligibility guard (`reviewEligibility.ts`)
+   - **User Feedback Portal:** `MyReviews`, `ReviewHistoryModal` (with source-verified direct **Resubmit** CTAs and inline guidance when reopened/trashed/incomplete), and `TaskHistoryModal` (completed-first occurrence ordering + filter reset on open)
+   - **Team Assignment Checklist & Sync:** Interactive `checklist_state` checkboxes, bidirectional status/progress sync (`UserAssignedTasks`), and snapshot verification in `AdminReviewDetailModal`
+   - **Admin Review Portal:** `AdminReviewCenter` (clickable KPI filter buttons) and `AdminReviewDetailModal` (**Next Pending** triage navigation)
+   - **Application Wiring:** Batched status hook (`useReviewStatuses`), centralized single-dialog orchestration (`App.jsx`), navigation & deep links (`Sidebar.tsx`, `Navbar.tsx`, `NotificationBell.tsx`, `NotificationToast.tsx`, `reviewNavigation.ts`), and responsive/dark-mode fixes (`40x40px` compact mobile navbar controls at `<= 640px`, desktop `1440x900` / `1024x768`, tablet `768x1024`, mobile `390x844`).
 
 ---
 
@@ -56,5 +57,5 @@
 ## Known Limitations
 - Nilam's standalone QA artifacts were absent at release freeze; leader-authored QA automation ([`frontend/scripts/verify_t004_live_e2e.py`](../frontend/scripts/verify_t004_live_e2e.py)) and documentation satisfy Gate 3 instead.
 - All automated SQL/E2E runs in this workspace verified local **MariaDB 10.4.32 InnoDB** (`planova_t004_test`); production Oracle MySQL 8 / TiDB Cloud v9 execution remains a separate deployment gate.
-- Mobile navbar compact icon buttons (`<= 640px`) size at `38x38px` with `sr-only` labels so all 6 navbar controls stay on a single row at `390px`.
-- Vite production build produces a pre-existing non-blocking chunk size warning (`~745 kB` JS bundle > `500 kB`).
+- Mobile navbar compact icon buttons (`<= 640px`) size at `40x40px` with `sr-only` labels so all navbar controls stay on a single row at `390px`.
+- Vite production build produces a pre-existing non-blocking chunk size warning (`~758.05 kB` JS bundle > `500 kB`).

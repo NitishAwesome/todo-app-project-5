@@ -2,6 +2,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useAuth } from "../context/AuthContext";
 import { reviewApi } from "../reviewAPI";
 import type { ReviewItem, ReviewTarget } from "../types/review";
+import {
+  checkReviewSourceEligibility,
+  type SourceEligibilityResult,
+} from "../utils/reviewEligibility";
 import ReviewStatusBadge from "./ReviewStatusBadge";
 import "./MyReviews.css";
 
@@ -72,6 +76,13 @@ export default function ReviewHistoryModal({
     scopeKey,
     message: "",
   });
+  const [eligibilityState, setEligibilityState] = useState<{
+    scopeKey: string;
+    attemptId: number;
+    checking: boolean;
+    result: SourceEligibilityResult | null;
+  } | null>(null);
+  const [resubmitBusy, setResubmitBusy] = useState(false);
 
   const dialogRef = useRef<HTMLDivElement>(null);
 
@@ -83,6 +94,10 @@ export default function ReviewHistoryModal({
     historyState.scopeKey === scopeKey ? historyState.totalPages : 1;
   const error = errorState.scopeKey === scopeKey ? errorState.message : "";
   const hasMore = loadedPage < totalPages;
+  const latestAttempt = attempts.length > 0 ? attempts[0] : null;
+  const latestAttemptId = latestAttempt?.id ?? null;
+  const latestAttemptStatus = latestAttempt?.review_status ?? null;
+  const latestAttemptSnapshot = latestAttempt?.source_snapshot ?? null;
 
   // Move focus into the dialog, and restore it cleanly on close.
   useEffect(() => {
@@ -204,6 +219,74 @@ export default function ReviewHistoryModal({
 
     return () => controller.abort();
   }, [scopeKey, target.target_type, target.target_id, pageToFetch, retryCount]);
+
+  // Verify live source eligibility before showing direct resubmission when changes are requested.
+  useEffect(() => {
+    if (
+      loading ||
+      !onResubmit ||
+      latestAttemptId === null ||
+      latestAttemptStatus !== "changes_requested"
+    ) {
+      setEligibilityState(null);
+      return;
+    }
+
+    let cancelled = false;
+    setEligibilityState({
+      scopeKey,
+      attemptId: latestAttemptId,
+      checking: true,
+      result: null,
+    });
+
+    checkReviewSourceEligibility(target, latestAttemptSnapshot).then((result) => {
+      if (cancelled) return;
+      setEligibilityState({
+        scopeKey,
+        attemptId: latestAttemptId,
+        checking: false,
+        result,
+      });
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    scopeKey,
+    loading,
+    onResubmit,
+    target.target_type,
+    target.target_id,
+    latestAttemptId,
+    latestAttemptStatus,
+    latestAttemptSnapshot,
+  ]);
+
+  const handleVerifiedResubmit = useCallback(
+    async (attempt: ReviewItem) => {
+      if (!onResubmit || resubmitBusy) return;
+      setResubmitBusy(true);
+      const fresh = await checkReviewSourceEligibility(
+        target,
+        attempt.source_snapshot
+      );
+      setResubmitBusy(false);
+      if (!fresh.eligible) {
+        setEligibilityState({
+          scopeKey,
+          attemptId: attempt.id,
+          checking: false,
+          result: fresh,
+        });
+        return;
+      }
+      onClose();
+      onResubmit(target, attempt.title, attempt);
+    },
+    [onClose, onResubmit, resubmitBusy, scopeKey, target]
+  );
 
   const handleRetry = useCallback(() => {
     setRetryCount((count) => count + 1);
@@ -329,26 +412,58 @@ export default function ReviewHistoryModal({
                 )}
 
                 {isLatestAttempt &&
-                  attempt.review_status === "changes_requested" && (
-                    <div className="t004-history-guidance t004-history-guidance--warning">
-                      <p style={{ margin: 0 }}>
-                        The admin asked for changes. Update your work, then resubmit
-                        {onResubmit ? " below or from the task." : " it from the task."}
-                      </p>
-                      {onResubmit && (
-                        <button
-                          type="button"
-                          className="t004-history-resubmit-btn"
-                          onClick={() => {
-                            onClose();
-                            onResubmit(target, attempt.title, attempt);
-                          }}
+                  attempt.review_status === "changes_requested" && (() => {
+                    const currentElig =
+                      eligibilityState &&
+                      eligibilityState.scopeKey === scopeKey &&
+                      eligibilityState.attemptId === attempt.id
+                        ? eligibilityState
+                        : null;
+                    const checkingElig = !onResubmit ? false : !currentElig || currentElig.checking;
+                    const eligResult = currentElig?.result ?? null;
+
+                    if (onResubmit && checkingElig) {
+                      return (
+                        <div className="t004-history-guidance t004-history-guidance--warning">
+                          <p style={{ margin: 0 }}>
+                            The admin asked for changes. Checking current task availability...
+                          </p>
+                        </div>
+                      );
+                    }
+
+                    if (onResubmit && eligResult && !eligResult.eligible) {
+                      return (
+                        <div
+                          className="t004-history-guidance t004-history-guidance--danger"
+                          role="status"
                         >
-                          Resubmit for review
-                        </button>
-                      )}
-                    </div>
-                  )}
+                          <p style={{ margin: 0 }}>
+                            <strong>Cannot resubmit yet:</strong> {eligResult.reason}
+                          </p>
+                        </div>
+                      );
+                    }
+
+                    return (
+                      <div className="t004-history-guidance t004-history-guidance--warning">
+                        <p style={{ margin: 0 }}>
+                          The admin asked for changes. Update your work, then resubmit
+                          {onResubmit ? " below or from the task." : " it from the task."}
+                        </p>
+                        {onResubmit && eligResult?.eligible && (
+                          <button
+                            type="button"
+                            className="t004-history-resubmit-btn"
+                            disabled={resubmitBusy}
+                            onClick={() => handleVerifiedResubmit(attempt)}
+                          >
+                            {resubmitBusy ? "Checking..." : "Resubmit for review"}
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })()}
                 {isLatestAttempt && attempt.review_status === "rejected" && (
                   <p className="t004-history-guidance t004-history-guidance--danger">
                     This review was rejected. A rejected review is final for this

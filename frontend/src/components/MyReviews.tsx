@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { useAuth } from "../context/AuthContext";
+import { getReviewTargetKey } from "../hooks/useReviewStatuses";
 import { reviewApi } from "../reviewAPI";
 import type {
   ReviewItem,
@@ -7,6 +8,11 @@ import type {
   ReviewTarget,
   ReviewTargetType,
 } from "../types/review";
+import {
+  checkBatchReviewSourceEligibility,
+  checkReviewSourceEligibility,
+  type SourceEligibilityResult,
+} from "../utils/reviewEligibility";
 import ReviewHistoryModal from "./ReviewHistoryModal";
 import ReviewStatusBadge from "./ReviewStatusBadge";
 import "./MyReviews.css";
@@ -93,6 +99,18 @@ export default function MyReviews({
   // Pagination
   const [page, setPage] = useState(1);
 
+  // Live source eligibility for visible `changes_requested` rows
+  const [eligibilityState, setEligibilityState] = useState<{
+    accountScope: string;
+    checking: boolean;
+    map: Record<string, SourceEligibilityResult>;
+  }>({
+    accountScope,
+    checking: false,
+    map: {},
+  });
+  const [resubmitBusyKey, setResubmitBusyKey] = useState<string | null>(null);
+
   // Guard synchronously against showing a previous account's data before effects flush.
   const reviews = scopedState.accountScope === accountScope ? scopedState.items : [];
   const totalPages =
@@ -103,12 +121,18 @@ export default function MyReviews({
     scopedError.accountScope === accountScope ? scopedError.message : "";
   const selectedTarget =
     selectedState.accountScope === accountScope ? selectedState.target : null;
+  const eligibilityMap =
+    eligibilityState.accountScope === accountScope ? eligibilityState.map : {};
+  const eligibilityChecking =
+    eligibilityState.accountScope === accountScope && eligibilityState.checking;
 
   // Reset filters, page, and modal state when switching authenticated accounts.
   useEffect(() => {
     setScopedState({ accountScope, items: [], totalPages: 1 });
     setScopedError({ accountScope, message: "" });
     setSelectedState({ accountScope, target: null });
+    setEligibilityState({ accountScope, checking: false, map: {} });
+    setResubmitBusyKey(null);
     setSearchText("");
     setQ("");
     setStatus("");
@@ -204,6 +228,64 @@ export default function MyReviews({
 
     return () => controller.abort();
   }, [accountScope, user, refreshKey, reviewRefreshSignal, q, status, targetType, page]);
+
+  // Verify live source eligibility for rows in `changes_requested` before enabling Resubmit.
+  useEffect(() => {
+    if (!user || !onOpenReviewSubmit || scopedState.accountScope !== accountScope) {
+      return;
+    }
+    const hasResubmittable = reviews.some(
+      (r) => r.review_status === "changes_requested"
+    );
+    if (!hasResubmittable) {
+      setEligibilityState({ accountScope, checking: false, map: {} });
+      return;
+    }
+
+    let cancelled = false;
+    setEligibilityState((prev) => ({
+      accountScope,
+      checking: true,
+      map: prev.accountScope === accountScope ? prev.map : {},
+    }));
+
+    checkBatchReviewSourceEligibility(reviews).then((resultMap) => {
+      if (cancelled) return;
+      setEligibilityState({
+        accountScope,
+        checking: false,
+        map: resultMap,
+      });
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [accountScope, user, onOpenReviewSubmit, reviews, scopedState.accountScope, refreshKey, reviewRefreshSignal]);
+
+  async function handleVerifiedResubmit(review: ReviewItem) {
+    if (!onOpenReviewSubmit || resubmitBusyKey !== null) return;
+    const target: ReviewTarget = {
+      target_type: review.target_type,
+      target_id: review.target_id,
+    };
+    const key = getReviewTargetKey(target);
+    setResubmitBusyKey(key);
+    const fresh = await checkReviewSourceEligibility(target, review.source_snapshot);
+    setResubmitBusyKey(null);
+    if (!fresh.eligible) {
+      setEligibilityState((prev) => ({
+        accountScope,
+        checking: false,
+        map: {
+          ...(prev.accountScope === accountScope ? prev.map : {}),
+          [key]: fresh,
+        },
+      }));
+      return;
+    }
+    onOpenReviewSubmit(target, review.title, review);
+  }
 
   function handleRefresh() {
     setRefreshKey((key) => key + 1);
@@ -337,24 +419,45 @@ export default function MyReviews({
                         View feedback
                       </button>
                       {review.review_status === "changes_requested" &&
-                        onOpenReviewSubmit && (
-                          <button
-                            type="button"
-                            className="t004-my-reviews-resubmit-btn"
-                            onClick={() =>
-                              onOpenReviewSubmit(
-                                {
-                                  target_type: review.target_type,
-                                  target_id: review.target_id,
-                                },
-                                review.title,
-                                review
-                              )
-                            }
-                          >
-                            Resubmit
-                          </button>
-                        )}
+                        onOpenReviewSubmit &&
+                        (() => {
+                          const key = getReviewTargetKey(review);
+                          const elig = eligibilityMap[key];
+                          if (eligibilityChecking && !elig) {
+                            return (
+                              <span className="t004-my-reviews-checking" role="status">
+                                Checking availability...
+                              </span>
+                            );
+                          }
+                          if (elig && !elig.eligible) {
+                            return (
+                              <span
+                                className="t004-my-reviews-ineligible-note"
+                                role="status"
+                              >
+                                {elig.reason}
+                              </span>
+                            );
+                          }
+                          if (elig?.eligible) {
+                            return (
+                              <button
+                                type="button"
+                                className="t004-my-reviews-resubmit-btn"
+                                disabled={resubmitBusyKey === key}
+                                onClick={() => handleVerifiedResubmit(review)}
+                              >
+                                {resubmitBusyKey === key ? "Checking..." : "Resubmit"}
+                              </button>
+                            );
+                          }
+                          return (
+                            <span className="t004-my-reviews-checking" role="status">
+                              Checking availability...
+                            </span>
+                          );
+                        })()}
                     </div>
                   </td>
                 </tr>

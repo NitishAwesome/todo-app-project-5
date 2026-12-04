@@ -42,7 +42,7 @@ export default function UserAssignedTasks({
   const [progressVal, setProgressVal] = useState(0);
   const [notesVal, setNotesVal] = useState("");
   const [blockersVal, setBlockersVal] = useState("");
-  const [checklistItems, setChecklistItems] = useState<Array<{ id: number; text: string; done: boolean }>>([]);
+  const [checklistItems, setChecklistItems] = useState<Array<{ id: number | string; text: string; done: boolean }>>([]);
   const [progressError, setProgressError] = useState("");
   const [updating, setUpdating] = useState(false);
 
@@ -105,7 +105,7 @@ export default function UserAssignedTasks({
   // Normalize checklist items from checklist_state or team task template checklist
   const normalizeAssignmentChecklist = (
     item: TaskAssignment
-  ): Array<{ id: number; text: string; done: boolean }> => {
+  ): Array<{ id: number | string; text: string; done: boolean }> => {
     const stateList = Array.isArray(item.checklist_state) ? item.checklist_state : [];
     const templateList = Array.isArray(item.task_checklist) ? item.task_checklist : [];
     const source = stateList.length > 0 ? stateList : templateList;
@@ -115,7 +115,10 @@ export default function UserAssignedTasks({
           return { id: idx + 1, text: entry, done: false };
         }
         return {
-          id: typeof entry?.id === "number" ? entry.id : idx + 1,
+          id:
+            typeof entry?.id === "number" || typeof entry?.id === "string"
+              ? entry.id
+              : idx + 1,
           text: String(entry?.text ?? entry?.label ?? `Item ${idx + 1}`),
           done: Boolean(entry?.done ?? entry?.completed ?? false),
         };
@@ -467,10 +470,14 @@ export default function UserAssignedTasks({
                     className="form-input-text"
                     value={statusVal}
                     onChange={(e) => {
-                      const newStatus = e.target.value as any;
+                      const newStatus = e.target.value as "Pending" | "InProgress" | "Completed";
                       setStatusVal(newStatus);
                       if (newStatus === "Completed" && progressVal < 100) {
                         setProgressVal(100);
+                      } else if (newStatus === "Pending") {
+                        setProgressVal(0);
+                      } else if (newStatus === "InProgress" && progressVal === 100) {
+                        setProgressVal(90);
                       }
                     }}
                   >

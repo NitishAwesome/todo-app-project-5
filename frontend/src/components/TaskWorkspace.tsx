@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAuth } from "../context/AuthContext";
 import { useReviewStatuses } from "../hooks/useReviewStatuses";
+import { reviewApi } from "../reviewAPI";
 import { taskApi, categoryApi } from "../taskAPI";
 import { subtaskApi, tagApi } from "../productivityAPI";
 import { recurrenceApi } from "../recurrenceAPI";
@@ -74,6 +75,7 @@ export default function TaskWorkspace({
     ctaLabel: string;
   } | null>(null);
   const bannerTimerRef = useRef<number | null>(null);
+  const bannerRequestSeqRef = useRef(0);
 
   const scheduleBannerClear = useCallback((ms: number) => {
     if (bannerTimerRef.current !== null) {
@@ -96,6 +98,7 @@ export default function TaskWorkspace({
   }, []);
 
   useEffect(() => {
+    bannerRequestSeqRef.current += 1;
     setQuickReviewBanner(null);
     setUndoTarget(null);
     setActionSuccess("");
@@ -206,8 +209,114 @@ export default function TaskWorkspace({
     return map;
   }, [categories]);
 
+  const resolveQuickReviewBanner = useCallback(
+    async (
+      target: ReviewTarget,
+      targetTitle: string,
+      taskDisplayTitle: string,
+      occDate?: string
+    ) => {
+      if (!onOpenReviewSubmit) return;
+      const reqSeq = ++bannerRequestSeqRef.current;
+      const baseSuccess = occDate
+        ? `Completed "${taskDisplayTitle}" (${occDate}).`
+        : `Completed "${taskDisplayTitle}". Great work!`;
+
+      setQuickReviewBanner(null);
+      setActionSuccess(
+        occDate
+          ? `${baseSuccess} Checking review status...`
+          : baseSuccess
+      );
+      scheduleBannerClear(5000);
+
+      try {
+        const res = await reviewApi.getStatuses([target]);
+        if (bannerRequestSeqRef.current !== reqSeq) {
+          return;
+        }
+        const matchedEntry = Array.isArray(res?.items)
+          ? res.items.find(
+              (entry) =>
+                entry.target_type === target.target_type &&
+                entry.target_id === target.target_id
+            )
+          : undefined;
+        if (!matchedEntry) {
+          // Unknown status: keep quick-submit disabled.
+          setQuickReviewBanner(null);
+          setActionSuccess(
+            occDate
+              ? `${baseSuccess} Open History to check review status.`
+              : baseSuccess
+          );
+          scheduleBannerClear(5000);
+          return;
+        }
+
+        const latest = matchedEntry.latest ?? null;
+        if (latest === null) {
+          setQuickReviewBanner({
+            target,
+            title: targetTitle,
+            latest: null,
+            ctaLabel: occDate
+              ? `Submit occurrence (${occDate}) for review`
+              : "Submit for review",
+          });
+          setActionSuccess(
+            occDate
+              ? `${baseSuccess} Ready to submit this occurrence for review.`
+              : baseSuccess
+          );
+          scheduleBannerClear(10000);
+        } else if (latest.review_status === "changes_requested") {
+          setQuickReviewBanner({
+            target,
+            title: targetTitle,
+            latest,
+            ctaLabel: occDate
+              ? `Resubmit occurrence (${occDate}) for review`
+              : "Resubmit for review",
+          });
+          setActionSuccess(
+            occDate
+              ? `${baseSuccess} Admin requested changes — ready to resubmit.`
+              : `${baseSuccess} Admin requested changes — ready to resubmit.`
+          );
+          scheduleBannerClear(10000);
+        } else {
+          // pending_review, approved, or rejected: never enable quick submit/resubmit.
+          setQuickReviewBanner(null);
+          const statusNote =
+            latest.review_status === "pending_review"
+              ? "Review is already pending."
+              : latest.review_status === "approved"
+                ? "Already approved by admin."
+                : "Review is finalized (Rejected).";
+          setActionSuccess(`${baseSuccess} ${statusNote}`);
+          scheduleBannerClear(5000);
+        }
+      } catch {
+        if (bannerRequestSeqRef.current !== reqSeq) {
+          return;
+        }
+        // Authoritative lookup failed (unknown status): never assume submittable.
+        setQuickReviewBanner(null);
+        setActionSuccess(
+          occDate
+            ? `${baseSuccess} Could not verify review status — check History.`
+            : baseSuccess
+        );
+        scheduleBannerClear(5000);
+      }
+    },
+    [onOpenReviewSubmit, scheduleBannerClear]
+  );
+
   // Handle status update (e.g. checkbox or status select)
   async function handleStatusChange(task: Task, status: TaskStatus) {
+    bannerRequestSeqRef.current += 1;
     setActionError("");
     setActionSuccess("");
     setQuickReviewBanner(null);
@@ -224,40 +333,18 @@ export default function TaskWorkspace({
       });
       setTasks((prev) => prev.map((t) => (t.id === task.id ? updated : t)));
       if (completingOcc && onOpenReviewSubmit) {
-        setQuickReviewBanner({
-          target: { target_type: "occurrence", target_id: completingOcc.id },
-          title: completingOcc.title_override || task.title,
-          latest: null,
-          ctaLabel: `Submit occurrence (${completingOcc.scheduled_date}) for review`,
-        });
-        setActionSuccess(
-          `Completed "${task.title}" (${completingOcc.scheduled_date}). Ready to submit this occurrence for review.`
+        await resolveQuickReviewBanner(
+          { target_type: "occurrence", target_id: completingOcc.id },
+          completingOcc.title_override || task.title,
+          task.title,
+          completingOcc.scheduled_date
         );
-        scheduleBannerClear(10000);
       } else if (!task.is_recurring && status === "Completed" && onOpenReviewSubmit) {
-        const currentLatest = getTaskReviewStatus({
-          target_type: "task",
-          target_id: task.id,
-        });
-        const isEligible =
-          currentLatest === null ||
-          currentLatest?.review_status === "changes_requested";
-        if (isEligible) {
-          setQuickReviewBanner({
-            target: { target_type: "task", target_id: task.id },
-            title: task.title,
-            latest: currentLatest ?? null,
-            ctaLabel:
-              currentLatest?.review_status === "changes_requested"
-                ? "Resubmit for review"
-                : "Submit for review",
-          });
-          setActionSuccess(`Completed "${task.title}". Great work!`);
-          scheduleBannerClear(10000);
-        } else {
-          setActionSuccess(`Completed "${task.title}". Great work!`);
-          scheduleBannerClear(3500);
-        }
+        await resolveQuickReviewBanner(
+          { target_type: "task", target_id: task.id },
+          task.title,
+          task.title
+        );
       } else {
         setActionSuccess(
           status === "Completed"
@@ -279,8 +366,16 @@ export default function TaskWorkspace({
               force_override: true,
             });
             setTasks((prev) => prev.map((t) => (t.id === task.id ? updated : t)));
-            setActionSuccess(`Completed "${task.title}" (dependency override applied).`);
-            setTimeout(() => setActionSuccess(""), 3500);
+            if (!task.is_recurring && onOpenReviewSubmit) {
+              await resolveQuickReviewBanner(
+                { target_type: "task", target_id: task.id },
+                task.title,
+                task.title
+              );
+            } else {
+              setActionSuccess(`Completed "${task.title}" (dependency override applied).`);
+              scheduleBannerClear(3500);
+            }
             return;
           } catch (ovErr) {
             setActionError(ovErr instanceof Error ? ovErr.message : "Override failed");
