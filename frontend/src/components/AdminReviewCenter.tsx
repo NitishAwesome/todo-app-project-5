@@ -18,6 +18,10 @@ interface AdminReviewCenterProps {
 const PAGE_SIZE = 20;
 const SEARCH_DEBOUNCE_MS = 300;
 
+function isValidReviewId(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
+
 const TARGET_TYPE_LABELS: Record<ReviewTargetType, string> = {
   task: "Personal task",
   occurrence: "Recurring occurrence",
@@ -65,22 +69,20 @@ export default function AdminReviewCenter({
   // Notification & modal state
   const [liveSuccess, setLiveSuccess] = useState("");
   const [activeSubmissionId, setActiveSubmissionId] = useState<number | null>(
-    () =>
-      typeof initialReviewId === "number" && initialReviewId > 0
-        ? initialReviewId
-        : null
+    () => (isValidReviewId(initialReviewId) ? initialReviewId : null)
   );
   const [activeInitialItem, setActiveInitialItem] = useState<ReviewItem | null>(
     null
   );
   const [modalTriggerEl, setModalTriggerEl] = useState<HTMLElement | null>(null);
 
+  const refreshButtonRef = useRef<HTMLButtonElement | null>(null);
   const listRequestIdRef = useRef(0);
   const statsRequestIdRef = useRef(0);
 
   // Sync external initialReviewId prop (e.g., from notification click)
   useEffect(() => {
-    if (typeof initialReviewId === "number" && initialReviewId > 0) {
+    if (isValidReviewId(initialReviewId)) {
       setActiveInitialItem(null);
       setActiveSubmissionId(initialReviewId);
     }
@@ -160,9 +162,16 @@ export default function AdminReviewCenter({
         if (controller.signal.aborted || reqId !== listRequestIdRef.current) {
           return;
         }
+        const safeTotalPages = Math.max(1, res.total_pages || 1);
+        if (res.items.length === 0 && page > safeTotalPages) {
+          setTotal(res.total);
+          setTotalPages(safeTotalPages);
+          setPage(safeTotalPages);
+          return;
+        }
         setItems(res.items);
         setTotal(res.total);
-        setTotalPages(Math.max(1, res.total_pages));
+        setTotalPages(safeTotalPages);
       })
       .catch((err: unknown) => {
         if (controller.signal.aborted || reqId !== listRequestIdRef.current) {
@@ -195,12 +204,15 @@ export default function AdminReviewCenter({
     setModalTriggerEl(triggerElement);
     setActiveInitialItem(item);
     setActiveSubmissionId(item.id);
+    if (isValidReviewId(initialReviewId)) {
+      onClearInitialReviewId?.();
+    }
   };
 
   const handleCloseDetail = useCallback(() => {
     setActiveSubmissionId(null);
     setActiveInitialItem(null);
-    if (typeof initialReviewId === "number" && initialReviewId > 0) {
+    if (isValidReviewId(initialReviewId)) {
       onClearInitialReviewId?.();
     }
   }, [initialReviewId, onClearInitialReviewId]);
@@ -249,6 +261,7 @@ export default function AdminReviewCenter({
 
         <div className="t004-admin-header-actions">
           <button
+            ref={refreshButtonRef}
             type="button"
             className="t004-admin-btn t004-admin-btn--secondary"
             onClick={handleRefreshAll}
@@ -665,6 +678,7 @@ export default function AdminReviewCenter({
         onDecisionSuccess={handleDecisionSuccess}
         onConflictRefresh={handleConflictRefresh}
         returnFocusTo={modalTriggerEl}
+        fallbackFocusRef={refreshButtonRef}
       />
     </section>
   );

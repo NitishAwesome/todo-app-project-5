@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { ReviewApiError, reviewApi } from "../reviewAPI";
 import type {
   ReviewDecision,
@@ -14,6 +14,7 @@ export interface AdminReviewDetailModalProps {
   onDecisionSuccess: (updatedItem: ReviewItem, message: string) => void;
   onConflictRefresh: () => void;
   returnFocusTo?: HTMLElement | null;
+  fallbackFocusRef?: RefObject<HTMLElement | null>;
 }
 
 const TARGET_TYPE_LABELS: Record<ReviewTargetType, string> = {
@@ -73,8 +74,11 @@ export default function AdminReviewDetailModal({
   onDecisionSuccess,
   onConflictRefresh,
   returnFocusTo = null,
+  fallbackFocusRef,
 }: AdminReviewDetailModalProps) {
   const [item, setItem] = useState<ReviewItem | null>(initialItem);
+  const [authoritativeId, setAuthoritativeId] = useState<number | null>(null);
+  const [conflictLocked, setConflictLocked] = useState(false);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState("");
   const [reloadToken, setReloadToken] = useState(0);
@@ -100,38 +104,97 @@ export default function AdminReviewDetailModal({
   const modalRef = useRef<HTMLDivElement | null>(null);
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
+  const wasOpenRef = useRef(false);
+  const mountedRef = useRef(true);
+  const activeSubmissionIdRef = useRef<number | null>(submissionId);
+  activeSubmissionIdRef.current = submissionId;
+  const modalSessionRef = useRef(0);
   const detailRequestIdRef = useRef(0);
   const historyRequestIdRef = useRef(0);
+  const historyAbortRef = useRef<AbortController | null>(null);
   const submittingRef = useRef(false);
 
-  // Capture focus restoration target when modal opens and restore on unmount
+  const restoreFocus = useCallback(() => {
+    const target = previousFocusRef.current;
+    previousFocusRef.current = null;
+    if (target && typeof target.focus === "function" && document.contains(target)) {
+      target.focus();
+      return;
+    }
+    const fallback = fallbackFocusRef?.current;
+    if (
+      fallback &&
+      typeof fallback.focus === "function" &&
+      document.contains(fallback)
+    ) {
+      fallback.focus();
+    }
+  }, [fallbackFocusRef]);
+
   useEffect(() => {
-    if (submissionId === null) return;
-    previousFocusRef.current =
-      returnFocusTo ?? (document.activeElement as HTMLElement | null);
-
-    const frame = window.requestAnimationFrame(() => {
-      closeButtonRef.current?.focus();
-    });
-
+    mountedRef.current = true;
     return () => {
-      window.cancelAnimationFrame(frame);
-      const target = previousFocusRef.current;
-      if (target && typeof target.focus === "function" && document.contains(target)) {
-        target.focus();
+      mountedRef.current = false;
+      historyAbortRef.current?.abort();
+      historyAbortRef.current = null;
+    };
+  }, []);
+
+  // Capture focus target on open and restore (with fallback if row removed) on close/unmount
+  useEffect(() => {
+    const isOpen = submissionId !== null;
+    if (isOpen && !wasOpenRef.current) {
+      wasOpenRef.current = true;
+      previousFocusRef.current =
+        returnFocusTo ?? (document.activeElement as HTMLElement | null);
+      const frame = window.requestAnimationFrame(() => {
+        closeButtonRef.current?.focus();
+      });
+      return () => {
+        window.cancelAnimationFrame(frame);
+      };
+    }
+    if (!isOpen && wasOpenRef.current) {
+      wasOpenRef.current = false;
+      restoreFocus();
+    }
+    return undefined;
+  }, [submissionId, returnFocusTo, restoreFocus]);
+
+  useEffect(() => {
+    return () => {
+      if (wasOpenRef.current) {
+        wasOpenRef.current = false;
+        restoreFocus();
       }
     };
-  }, [submissionId, returnFocusTo]);
+  }, [restoreFocus]);
 
-  // Reset modal transient state when switching submissionId
+  // Reset modal transient & authoritative state when switching submissionId
   useEffect(() => {
-    if (submissionId === null) return;
+    modalSessionRef.current += 1;
+    historyAbortRef.current?.abort();
+    historyAbortRef.current = null;
+    historyRequestIdRef.current += 1;
+    submittingRef.current = false;
+    setSubmitting(false);
+
+    if (submissionId === null) {
+      setItem(null);
+      setAuthoritativeId(null);
+      setConflictLocked(false);
+      return;
+    }
+
     setItem(initialItem && initialItem.id === submissionId ? initialItem : null);
+    setAuthoritativeId(null);
+    setConflictLocked(false);
     setDetailError("");
     setHistoryOpen(false);
     setHistoryItems([]);
     setHistoryPage(1);
     setHistoryTotalPages(1);
+    setHistoryLoading(false);
     setHistoryError("");
     setDecision("approved");
     setComments("");
@@ -147,17 +210,40 @@ export default function AdminReviewDetailModal({
     if (submissionId === null) return;
     const controller = new AbortController();
     const reqId = ++detailRequestIdRef.current;
+    const expectedId = submissionId;
+    const expectedSession = modalSessionRef.current;
     setDetailLoading(true);
     setDetailError("");
 
     reviewApi
-      .getAdminDetail(submissionId, controller.signal)
+      .getAdminDetail(expectedId, controller.signal)
       .then((fetched) => {
-        if (controller.signal.aborted || reqId !== detailRequestIdRef.current) return;
+        if (
+          controller.signal.aborted ||
+          !mountedRef.current ||
+          reqId !== detailRequestIdRef.current ||
+          modalSessionRef.current !== expectedSession ||
+          activeSubmissionIdRef.current !== expectedId
+        ) {
+          return;
+        }
+        if (fetched.id !== expectedId) {
+          setDetailError("Received mismatched review submission details.");
+          return;
+        }
         setItem(fetched);
+        setAuthoritativeId(fetched.id);
+        setConflictLocked(false);
       })
       .catch((err: unknown) => {
-        if (controller.signal.aborted || reqId !== detailRequestIdRef.current) return;
+        if (
+          controller.signal.aborted ||
+          !mountedRef.current ||
+          reqId !== detailRequestIdRef.current ||
+          modalSessionRef.current !== expectedSession
+        ) {
+          return;
+        }
         if (err instanceof DOMException && err.name === "AbortError") return;
         setDetailError(
           err instanceof Error
@@ -166,7 +252,12 @@ export default function AdminReviewDetailModal({
         );
       })
       .finally(() => {
-        if (!controller.signal.aborted && reqId === detailRequestIdRef.current) {
+        if (
+          !controller.signal.aborted &&
+          mountedRef.current &&
+          reqId === detailRequestIdRef.current &&
+          modalSessionRef.current === expectedSession
+        ) {
           setDetailLoading(false);
         }
       });
@@ -177,34 +268,71 @@ export default function AdminReviewDetailModal({
   }, [submissionId, reloadToken]);
 
   const loadHistory = useCallback(
-    async (pageToLoad: number, append: boolean, signal?: AbortSignal) => {
+    async (pageToLoad: number, append: boolean) => {
       if (submissionId === null) return;
+      historyAbortRef.current?.abort();
+      const controller = new AbortController();
+      historyAbortRef.current = controller;
+
       const reqId = ++historyRequestIdRef.current;
+      const expectedId = submissionId;
+      const expectedSession = modalSessionRef.current;
       setHistoryLoading(true);
       setHistoryError("");
 
       try {
         const res = await reviewApi.getAdminHistory(
-          submissionId,
+          expectedId,
           pageToLoad,
           HISTORY_PAGE_SIZE,
-          signal
+          controller.signal
         );
-        if (signal?.aborted || reqId !== historyRequestIdRef.current) return;
-        const sorted = [...res.items].sort(
-          (a, b) => b.attempt_number - a.attempt_number
-        );
-        setHistoryItems((prev) => (append ? [...prev, ...sorted] : sorted));
+        if (
+          controller.signal.aborted ||
+          !mountedRef.current ||
+          reqId !== historyRequestIdRef.current ||
+          modalSessionRef.current !== expectedSession ||
+          activeSubmissionIdRef.current !== expectedId
+        ) {
+          return;
+        }
+        setHistoryItems((prev) => {
+          const base = append ? prev : [];
+          const byId = new Map<number, ReviewItem>();
+          for (const existing of base) {
+            byId.set(existing.id, existing);
+          }
+          for (const entry of res.items) {
+            byId.set(entry.id, entry);
+          }
+          return Array.from(byId.values()).sort(
+            (a, b) => b.attempt_number - a.attempt_number || b.id - a.id
+          );
+        });
         setHistoryPage(res.page);
-        setHistoryTotalPages(res.total_pages);
+        setHistoryTotalPages(Math.max(1, res.total_pages || 1));
       } catch (err: unknown) {
-        if (signal?.aborted || reqId !== historyRequestIdRef.current) return;
+        if (
+          controller.signal.aborted ||
+          !mountedRef.current ||
+          reqId !== historyRequestIdRef.current ||
+          modalSessionRef.current !== expectedSession ||
+          activeSubmissionIdRef.current !== expectedId
+        ) {
+          return;
+        }
         if (err instanceof DOMException && err.name === "AbortError") return;
         setHistoryError(
           err instanceof Error ? err.message : "Failed to load attempt history."
         );
       } finally {
-        if (!signal?.aborted && reqId === historyRequestIdRef.current) {
+        if (
+          !controller.signal.aborted &&
+          mountedRef.current &&
+          reqId === historyRequestIdRef.current &&
+          modalSessionRef.current === expectedSession &&
+          activeSubmissionIdRef.current === expectedId
+        ) {
           setHistoryLoading(false);
         }
       }
@@ -212,13 +340,19 @@ export default function AdminReviewDetailModal({
     [submissionId]
   );
 
-  // Load history page 1 when section is expanded
+  // Load history page 1 when expanded; abort any in-flight Load More when collapsed or switched
   useEffect(() => {
-    if (!historyOpen || submissionId === null) return;
-    const controller = new AbortController();
-    loadHistory(1, false, controller.signal);
+    if (!historyOpen || submissionId === null) {
+      historyAbortRef.current?.abort();
+      historyAbortRef.current = null;
+      historyRequestIdRef.current += 1;
+      setHistoryLoading(false);
+      return;
+    }
+    loadHistory(1, false);
     return () => {
-      controller.abort();
+      historyAbortRef.current?.abort();
+      historyAbortRef.current = null;
     };
   }, [historyOpen, submissionId, loadHistory]);
 
@@ -266,6 +400,18 @@ export default function AdminReviewDetailModal({
     return null;
   }
 
+  // Synchronously ensure rendered item matches the currently selected submissionId
+  const displayItem =
+    item && item.id === submissionId ? item : null;
+  const hasAuthoritativeDetail = Boolean(
+    displayItem &&
+      authoritativeId === submissionId &&
+      !detailLoading &&
+      !detailError &&
+      !conflictLocked
+  );
+  const decisionControlsDisabled = submitting || !hasAuthoritativeDetail;
+
   const handleDecisionChange = (next: ReviewDecision) => {
     setDecision(next);
     setValidationError("");
@@ -274,7 +420,14 @@ export default function AdminReviewDetailModal({
   };
 
   const executeDecisionSubmit = async () => {
-    if (!item || submitting || submittingRef.current) return;
+    if (
+      !displayItem ||
+      !hasAuthoritativeDetail ||
+      submitting ||
+      submittingRef.current
+    ) {
+      return;
+    }
     const trimmed = comments.trim();
 
     if (
@@ -303,6 +456,9 @@ export default function AdminReviewDetailModal({
       return;
     }
 
+    const requestSubmissionId = displayItem.id;
+    const requestSession = modalSessionRef.current;
+
     submittingRef.current = true;
     setValidationError("");
     setSubmitError("");
@@ -310,27 +466,55 @@ export default function AdminReviewDetailModal({
     setSubmitting(true);
 
     try {
-      const updated = await reviewApi.decide(item.id, {
+      const updated = await reviewApi.decide(requestSubmissionId, {
         decision,
         comments: trimmed.length > 0 ? trimmed : null,
       });
-      setItem(updated);
-      setConfirmingReject(false);
+
+      const isCurrentModalTarget =
+        mountedRef.current &&
+        activeSubmissionIdRef.current === requestSubmissionId &&
+        modalSessionRef.current === requestSession;
+
       const message =
         decision === "approved"
           ? `Approved "${updated.title}" (Attempt #${updated.attempt_number}).`
           : decision === "changes_requested"
           ? `Requested changes for "${updated.title}" (Attempt #${updated.attempt_number}).`
           : `Rejected "${updated.title}" (Attempt #${updated.attempt_number}).`;
-      setActionSuccess(message);
+
       onDecisionSuccess(updated, message);
+
+      if (!isCurrentModalTarget) {
+        return;
+      }
+
+      setItem(updated);
+      setAuthoritativeId(updated.id);
+      setConflictLocked(false);
+      setConfirmingReject(false);
+      setActionSuccess(message);
       if (historyOpen) {
         loadHistory(1, false);
       }
     } catch (err: unknown) {
+      const isCurrentModalTarget =
+        mountedRef.current &&
+        activeSubmissionIdRef.current === requestSubmissionId &&
+        modalSessionRef.current === requestSession;
+
+      if (!isCurrentModalTarget) {
+        if (err instanceof ReviewApiError && err.status === 409) {
+          onConflictRefresh();
+        }
+        return;
+      }
+
       if (err instanceof ReviewApiError && err.status === 409) {
+        setConflictLocked(true);
+        setAuthoritativeId(null);
         setConflictNotice(
-          "This submission may have already been finalized. Refreshing the latest review status."
+          "This submission may have already been finalized. Refreshing the latest review status before decisions are re-enabled."
         );
         setConfirmingReject(false);
         setReloadToken((n) => n + 1);
@@ -343,14 +527,20 @@ export default function AdminReviewDetailModal({
         );
       }
     } finally {
-      submittingRef.current = false;
-      setSubmitting(false);
+      if (
+        mountedRef.current &&
+        activeSubmissionIdRef.current === requestSubmissionId &&
+        modalSessionRef.current === requestSession
+      ) {
+        submittingRef.current = false;
+        setSubmitting(false);
+      }
     }
   };
 
-  const safeProofUrl = getSafeExternalUrl(item?.proof_url);
-  const isPending = item?.review_status === "pending_review";
-  const snapshot = item?.source_snapshot;
+  const safeProofUrl = getSafeExternalUrl(displayItem?.proof_url);
+  const isPending = displayItem?.review_status === "pending_review";
+  const snapshot = displayItem?.source_snapshot;
 
   return (
     <div
@@ -371,25 +561,25 @@ export default function AdminReviewDetailModal({
         {/* Header */}
         <div className="t004-admin-modal-header">
           <div className="t004-admin-modal-title-wrap">
-            {item ? (
+            {displayItem ? (
               <>
                 <div className="t004-admin-modal-badges">
                   <span className="t004-admin-type-pill">
-                    {TARGET_TYPE_LABELS[item.target_type]}
+                    {TARGET_TYPE_LABELS[displayItem.target_type]}
                   </span>
                   <span className="t004-admin-attempt-pill">
-                    Attempt #{item.attempt_number}
+                    Attempt #{displayItem.attempt_number}
                   </span>
-                  <ReviewStatusBadge status={item.review_status} />
+                  <ReviewStatusBadge status={displayItem.review_status} />
                 </div>
                 <h2 id="t004-admin-modal-title" className="t004-admin-modal-title">
-                  {item.title}
+                  {displayItem.title}
                 </h2>
                 <div className="t004-admin-modal-meta">
                   <span>
-                    Submitted by <strong>{item.submitter_name}</strong>
+                    Submitted by <strong>{displayItem.submitter_name}</strong>
                   </span>
-                  <span>Submitted: {formatUtcDateTime(item.submitted_at)}</span>
+                  <span>Submitted: {formatUtcDateTime(displayItem.submitted_at)}</span>
                 </div>
               </>
             ) : (
@@ -413,7 +603,7 @@ export default function AdminReviewDetailModal({
 
         {/* Body */}
         <div className="t004-admin-modal-body">
-          {detailLoading && !item && (
+          {detailLoading && !displayItem && (
             <div className="t004-admin-state-box" role="status">
               <div className="t004-admin-spinner" />
               <p>Loading submission details...</p>
@@ -445,7 +635,7 @@ export default function AdminReviewDetailModal({
             </div>
           )}
 
-          {item && (
+          {displayItem && (
             <>
               {/* Immutable Saved Submission Snapshot */}
               <section className="t004-admin-section" aria-label="Saved submission snapshot">
@@ -560,7 +750,7 @@ export default function AdminReviewDetailModal({
                 <div className="t004-admin-field">
                   <span className="t004-admin-field-label">Completion Notes</span>
                   <span className="t004-admin-field-value">
-                    {item.completion_notes}
+                    {displayItem.completion_notes}
                   </span>
                 </div>
 
@@ -575,9 +765,9 @@ export default function AdminReviewDetailModal({
                     >
                       {safeProofUrl}
                     </a>
-                  ) : item.proof_url ? (
+                  ) : displayItem.proof_url ? (
                     <span className="t004-admin-field-value">
-                      Unsupported or unsafe URL hidden ({item.proof_url})
+                      Unsupported or unsafe URL hidden ({displayItem.proof_url})
                     </span>
                   ) : (
                     <span className="t004-admin-field-value">
@@ -633,7 +823,7 @@ export default function AdminReviewDetailModal({
                           <div className="t004-admin-modal-badges">
                             <span className="t004-admin-attempt-pill">
                               Attempt #{hist.attempt_number}
-                              {hist.id === item.id ? " (Current)" : ""}
+                              {hist.id === displayItem.id ? " (Current)" : ""}
                             </span>
                             <ReviewStatusBadge status={hist.review_status} />
                           </div>
@@ -711,27 +901,27 @@ export default function AdminReviewDetailModal({
                     <h3 className="t004-admin-section-title">
                       Finalized Review Feedback
                     </h3>
-                    <ReviewStatusBadge status={item.review_status} />
+                    <ReviewStatusBadge status={displayItem.review_status} />
                   </div>
 
-                  {item.feedback ? (
+                  {displayItem.feedback ? (
                     <div className="t004-admin-snapshot-grid">
                       <div className="t004-admin-field">
                         <span className="t004-admin-field-label">Reviewer</span>
                         <span className="t004-admin-field-value">
-                          {item.feedback.reviewer_name}
+                          {displayItem.feedback.reviewer_name}
                         </span>
                       </div>
                       <div className="t004-admin-field">
                         <span className="t004-admin-field-label">Decision</span>
                         <span className="t004-admin-field-value">
-                          {FINALIZED_DECISION_LABELS[item.feedback.decision]}
+                          {FINALIZED_DECISION_LABELS[displayItem.feedback.decision]}
                         </span>
                       </div>
                       <div className="t004-admin-field">
                         <span className="t004-admin-field-label">Reviewed At</span>
                         <span className="t004-admin-field-value">
-                          {formatUtcDateTime(item.feedback.reviewed_at)}
+                          {formatUtcDateTime(displayItem.feedback.reviewed_at)}
                         </span>
                       </div>
                       <div
@@ -740,8 +930,8 @@ export default function AdminReviewDetailModal({
                       >
                         <span className="t004-admin-field-label">Feedback Comments</span>
                         <span className="t004-admin-field-value">
-                          {item.feedback.comments?.trim()
-                            ? item.feedback.comments
+                          {displayItem.feedback.comments?.trim()
+                            ? displayItem.feedback.comments
                             : "No comments provided."}
                         </span>
                       </div>
@@ -755,6 +945,14 @@ export default function AdminReviewDetailModal({
               ) : (
                 <section className="t004-admin-section" aria-label="Review decision controls">
                   <h3 className="t004-admin-section-title">Admin Decision</h3>
+
+                  {!hasAuthoritativeDetail && (
+                    <div className="t004-admin-date-text" role="status">
+                      {detailError || conflictLocked
+                        ? "Decision controls are disabled until authoritative submission status is loaded."
+                        : "Verifying latest submission status..."}
+                    </div>
+                  )}
 
                   <div
                     className="t004-admin-decision-options"
@@ -779,7 +977,7 @@ export default function AdminReviewDetailModal({
                               name="t004-admin-decision"
                               value={opt}
                               checked={selected}
-                              disabled={submitting}
+                              disabled={decisionControlsDisabled}
                               onChange={() => handleDecisionChange(opt)}
                             />
                             <span>{DECISION_LABELS[opt]}</span>
@@ -807,7 +1005,7 @@ export default function AdminReviewDetailModal({
                       className="t004-admin-textarea"
                       maxLength={MAX_COMMENTS_LENGTH}
                       value={comments}
-                      disabled={submitting}
+                      disabled={decisionControlsDisabled}
                       placeholder={
                         decision === "approved"
                           ? "Optional praise or notes for the submitter..."
@@ -841,7 +1039,7 @@ export default function AdminReviewDetailModal({
                         <button
                           type="button"
                           className="t004-admin-btn t004-admin-btn--secondary t004-admin-btn--sm"
-                          disabled={submitting}
+                          disabled={decisionControlsDisabled}
                           onClick={() => setConfirmingReject(false)}
                         >
                           Cancel Rejection
@@ -849,7 +1047,7 @@ export default function AdminReviewDetailModal({
                         <button
                           type="button"
                           className="t004-admin-btn t004-admin-btn--danger t004-admin-btn--sm"
-                          disabled={submitting}
+                          disabled={decisionControlsDisabled}
                           onClick={executeDecisionSubmit}
                         >
                           {submitting ? "Submitting..." : "Confirm Reject"}
@@ -882,7 +1080,7 @@ export default function AdminReviewDetailModal({
                   ? "t004-admin-btn--danger"
                   : "t004-admin-btn--primary"
               }`}
-              disabled={submitting}
+              disabled={decisionControlsDisabled}
               onClick={executeDecisionSubmit}
             >
               {submitting ? "Submitting..." : DECISION_LABELS[decision]}
