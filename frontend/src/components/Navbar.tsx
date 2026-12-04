@@ -61,14 +61,26 @@ export default function Navbar({
         return "User Management";
       case "admin-tasks":
         return "System Task Registry";
+      case "admin-assignments":
+        return "Task Assignments";
+      case "admin-reviews":
+        return "Task Reviews";
       case "dashboard":
         return "Dashboard Overview";
+      case "assigned-to-me":
+        return "Assigned to Me";
+      case "my-reviews":
+        return "My Reviews";
       case "kanban":
         return "Kanban Board";
       case "calendar":
         return "Calendar & Deadlines";
+      case "habits":
+        return "Habit Tracker";
       case "completed":
         return "Completed Tasks";
+      case "trash":
+        return "Trash & Restore";
       case "settings":
         return "Settings & Preferences";
       case "tasks":

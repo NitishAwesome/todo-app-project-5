@@ -11,6 +11,8 @@ import AdminDashboard from "./components/AdminDashboard";
 import AdminUserManagement from "./components/AdminUserManagement";
 import AdminTaskOverview from "./components/AdminTaskOverview";
 import AdminTaskAssignments from "./components/AdminTaskAssignments";
+import AdminReviewCenter from "./components/AdminReviewCenter";
+import MyReviews from "./components/MyReviews";
 import UserAssignedTasks from "./components/UserAssignedTasks";
 import NotificationToast from "./components/NotificationToast";
 import SettingsView from "./components/SettingsView";
@@ -20,6 +22,7 @@ import HabitTrackerView from "./components/HabitTrackerView";
 import { taskApi } from "./taskAPI";
 import { teamApi } from "./teamAPI";
 import { preferenceApi } from "./productivityAPI";
+import { parseReviewNotificationDestination } from "./utils/reviewNavigation";
 
 function getInitialRoute() {
   const path = window.location.pathname.toLowerCase();
@@ -54,6 +57,7 @@ function getInitialRoute() {
 function AuthenticatedApp({ onNavigateHome }) {
   const { user, isAuthenticated, isLoading } = useAuth();
   const isAdmin = user?.role === "Admin";
+  const reviewAccountScope = user ? `${user.id}:${user.role}` : "anonymous";
 
   const [activeTab, setActiveTab] = useState(() => (isAdmin ? "admin-dashboard" : "dashboard"));
   const [formOpen, setFormOpen] = useState(false);
@@ -61,6 +65,29 @@ function AuthenticatedApp({ onNavigateHome }) {
   const [initialDueDate, setInitialDueDate] = useState(null);
   const [initialStatus, setInitialStatus] = useState("Pending");
   const [refreshKey, setRefreshKey] = useState(0);
+  const [pendingAdminReviewState, setPendingAdminReviewState] = useState(null);
+  const [pendingUserReviewState, setPendingUserReviewState] = useState(null);
+
+  const scopedAdminReviewId =
+    isAdmin &&
+    pendingAdminReviewState &&
+    pendingAdminReviewState.scope === reviewAccountScope &&
+    Number.isSafeInteger(pendingAdminReviewState.reviewId) &&
+    pendingAdminReviewState.reviewId > 0
+      ? pendingAdminReviewState.reviewId
+      : undefined;
+
+  const scopedUserReviewTarget =
+    pendingUserReviewState &&
+    pendingUserReviewState.scope === reviewAccountScope
+      ? pendingUserReviewState.target
+      : undefined;
+
+  // Clear review deep-link selections cleanly whenever authenticated account changes
+  useEffect(() => {
+    setPendingAdminReviewState(null);
+    setPendingUserReviewState(null);
+  }, [reviewAccountScope]);
 
   // Apply saved theme immediately on mount
   useEffect(() => {
@@ -201,6 +228,49 @@ function AuthenticatedApp({ onNavigateHome }) {
     }
   };
 
+  // Safe review notification navigation (strictly allowlisted destinations & role checks)
+  const handleReviewNotificationClick = useCallback(
+    (notification) => {
+      const destination = parseReviewNotificationDestination(notification, {
+        userRole: user?.role ?? null,
+      });
+      if (!destination) return;
+
+      if (destination.tab === "admin-reviews") {
+        if (!isAdmin) return;
+        setPendingAdminReviewState({
+          scope: reviewAccountScope,
+          reviewId: destination.initialReviewId,
+        });
+        setActiveTab("admin-reviews");
+        return;
+      }
+
+      if (destination.tab === "my-reviews") {
+        setPendingUserReviewState({
+          scope: reviewAccountScope,
+          target: destination.initialTarget,
+        });
+        setActiveTab("my-reviews");
+      }
+    },
+    [isAdmin, reviewAccountScope, user?.role]
+  );
+
+  const handleClearAdminReviewId = useCallback(() => {
+    setPendingAdminReviewState(null);
+  }, []);
+
+  const handleClearUserReviewTarget = useCallback(() => {
+    setPendingUserReviewState(null);
+  }, []);
+
+  const handleSelectTab = useCallback((nextTab) => {
+    setPendingAdminReviewState(null);
+    setPendingUserReviewState(null);
+    setActiveTab(nextTab);
+  }, []);
+
   // Close the form
   const handleClose = () => {
     setFormOpen(false);
@@ -249,9 +319,10 @@ function AuthenticatedApp({ onNavigateHome }) {
   return (
     <Layout
       activeTab={activeTab}
-      onSelectTab={setActiveTab}
+      onSelectTab={handleSelectTab}
       onAddTask={() => handleAdd()}
       onNotificationClick={handleNotificationClick}
+      onReviewNotificationClick={handleReviewNotificationClick}
       onNavigateHome={onNavigateHome}
     >
       {/* ================= ADMIN VIEWS (Protected) ================= */}
@@ -279,6 +350,15 @@ function AuthenticatedApp({ onNavigateHome }) {
       {/* Admin Tab 4: Team Task Assignments */}
       {activeTab === "admin-assignments" && isAdmin && (
         <AdminTaskAssignments />
+      )}
+
+      {/* Admin Tab 5: T-004 Task Reviews (Admin Only) */}
+      {activeTab === "admin-reviews" && isAdmin && (
+        <AdminReviewCenter
+          key={reviewAccountScope}
+          initialReviewId={scopedAdminReviewId}
+          onClearInitialReviewId={handleClearAdminReviewId}
+        />
       )}
 
       {/* ================= PERSONAL WORKSPACE VIEWS ================= */}
@@ -440,6 +520,15 @@ function AuthenticatedApp({ onNavigateHome }) {
         <UserAssignedTasks onTasksChanged={handleSaved} />
       )}
 
+      {/* Tab: My Reviews (T-004 User Feedback & History) */}
+      {activeTab === "my-reviews" && (
+        <MyReviews
+          key={reviewAccountScope}
+          initialTarget={scopedUserReviewTarget}
+          onClearInitialTarget={handleClearUserReviewTarget}
+        />
+      )}
+
       {/* Tab 6: Settings & Preferences (Step 7) */}
       {activeTab === "settings" && (
         <SettingsView />
@@ -447,6 +536,9 @@ function AuthenticatedApp({ onNavigateHome }) {
 
       {/* Real-time Notification Popups */}
       <NotificationToast
+        userRole={user?.role}
+        accountKey={user?.id ?? null}
+        onReviewNotificationClick={handleReviewNotificationClick}
         onNavigateToTask={(taskId, assignmentId) => {
           if (assignmentId) {
             setActiveTab("assigned-to-me");
