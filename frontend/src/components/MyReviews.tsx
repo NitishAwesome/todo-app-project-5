@@ -1,6 +1,12 @@
 import { useEffect, useState } from "react";
+import { useAuth } from "../context/AuthContext";
 import { reviewApi } from "../reviewAPI";
-import type { ReviewItem, ReviewStatus, ReviewTarget, ReviewTargetType } from "../types/review";
+import type {
+  ReviewItem,
+  ReviewStatus,
+  ReviewTarget,
+  ReviewTargetType,
+} from "../types/review";
 import ReviewHistoryModal from "./ReviewHistoryModal";
 import ReviewStatusBadge from "./ReviewStatusBadge";
 import "./MyReviews.css";
@@ -13,14 +19,18 @@ interface MyReviewsProps {
 }
 
 function formatDate(iso: string): string {
-  return new Date(iso).toLocaleDateString("en-IN", {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) {
+    return iso;
+  }
+  return date.toLocaleDateString("en-IN", {
     day: "numeric",
     month: "short",
     year: "numeric",
   });
 }
 
-const TARGET_TYPE_LABELS: Record<string, string> = {
+const TARGET_TYPE_LABELS: Record<ReviewTargetType, string> = {
   task: "Personal task",
   occurrence: "Recurring occurrence",
   assignment: "Team assignment",
@@ -33,12 +43,38 @@ const STATUS_OPTIONS: { value: ReviewStatus; label: string }[] = [
   { value: "rejected", label: "Rejected" },
 ];
 
-export default function MyReviews({ initialTarget, onClearInitialTarget }: MyReviewsProps) {
-  const [reviews, setReviews] = useState<ReviewItem[]>([]);
+export default function MyReviews({
+  initialTarget,
+  onClearInitialTarget,
+}: MyReviewsProps) {
+  const { user } = useAuth();
+  const accountScope = user ? `${user.id}:${user.role}` : "anonymous";
+
+  const [scopedState, setScopedState] = useState<{
+    accountScope: string;
+    items: ReviewItem[];
+    totalPages: number;
+  }>({
+    accountScope,
+    items: [],
+    totalPages: 1,
+  });
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
+  const [scopedError, setScopedError] = useState<{
+    accountScope: string;
+    message: string;
+  }>({
+    accountScope,
+    message: "",
+  });
   const [refreshKey, setRefreshKey] = useState(0);
-  const [selectedTarget, setSelectedTarget] = useState<ReviewTarget | null>(null);
+  const [selectedState, setSelectedState] = useState<{
+    accountScope: string;
+    target: ReviewTarget | null;
+  }>({
+    accountScope,
+    target: null,
+  });
 
   // Filters
   const [searchText, setSearchText] = useState("");
@@ -48,31 +84,69 @@ export default function MyReviews({ initialTarget, onClearInitialTarget }: MyRev
 
   // Pagination
   const [page, setPage] = useState(1);
-  const [totalPages, setTotalPages] = useState(1);
+
+  // Guard synchronously against showing a previous account's data before effects flush.
+  const reviews = scopedState.accountScope === accountScope ? scopedState.items : [];
+  const totalPages =
+    scopedState.accountScope === accountScope
+      ? Math.max(1, scopedState.totalPages)
+      : 1;
+  const error =
+    scopedError.accountScope === accountScope ? scopedError.message : "";
+  const selectedTarget =
+    selectedState.accountScope === accountScope ? selectedState.target : null;
+
+  // Reset filters, page, and modal state when switching authenticated accounts.
+  useEffect(() => {
+    setScopedState({ accountScope, items: [], totalPages: 1 });
+    setScopedError({ accountScope, message: "" });
+    setSelectedState({ accountScope, target: null });
+    setSearchText("");
+    setQ("");
+    setStatus("");
+    setTargetType("");
+    setPage(1);
+  }, [accountScope]);
 
   // If we came from a notification, open the history of that target.
   useEffect(() => {
     if (initialTarget) {
-      setSelectedTarget({
-        target_type: initialTarget.target_type,
-        target_id: initialTarget.target_id,
+      setSelectedState({
+        accountScope,
+        target: {
+          target_type: initialTarget.target_type,
+          target_id: initialTarget.target_id,
+        },
       });
     }
-  }, [initialTarget?.target_type, initialTarget?.target_id]);
+  }, [accountScope, initialTarget?.target_type, initialTarget?.target_id]);
 
   // Wait 300 ms after typing, then apply the search (so we do not call the API on every key).
   useEffect(() => {
     const timer = setTimeout(() => {
-      setQ(searchText.trim());
-      setPage(1);
+      const nextQ = searchText.trim();
+      setQ((prevQ) => {
+        if (prevQ !== nextQ) {
+          setPage(1);
+        }
+        return nextQ;
+      });
     }, 300);
     return () => clearTimeout(timer);
   }, [searchText]);
 
   useEffect(() => {
+    if (!user) {
+      setLoading(false);
+      setScopedState({ accountScope, items: [], totalPages: 1 });
+      setScopedError({ accountScope, message: "" });
+      return;
+    }
+
     const controller = new AbortController();
+    const requestScope = accountScope;
     setLoading(true);
-    setError("");
+    setScopedError({ accountScope: requestScope, message: "" });
 
     reviewApi
       .getMine(
@@ -83,29 +157,52 @@ export default function MyReviews({ initialTarget, onClearInitialTarget }: MyRev
           page,
           page_size: PAGE_SIZE,
         },
-        controller.signal,
+        controller.signal
       )
       .then((result) => {
-        setReviews(result.items);
-        setTotalPages(result.total_pages);
+        if (controller.signal.aborted) return;
+
+        const safeTotalPages = Math.max(1, result.total_pages || 1);
+        // Handle out-of-range page after refresh or filter shrink.
+        if (result.items.length === 0 && page > safeTotalPages) {
+          setScopedState({
+            accountScope: requestScope,
+            items: [],
+            totalPages: safeTotalPages,
+          });
+          setPage(safeTotalPages);
+          return;
+        }
+
+        setScopedState({
+          accountScope: requestScope,
+          items: result.items,
+          totalPages: safeTotalPages,
+        });
       })
       .catch((err) => {
         if (controller.signal.aborted) return;
-        setError(err instanceof Error ? err.message : "Could not load reviews.");
+        setScopedError({
+          accountScope: requestScope,
+          message:
+            err instanceof Error ? err.message : "Could not load reviews.",
+        });
       })
       .finally(() => {
-        if (!controller.signal.aborted) setLoading(false);
+        if (!controller.signal.aborted) {
+          setLoading(false);
+        }
       });
 
     return () => controller.abort();
-  }, [refreshKey, q, status, targetType, page]);
+  }, [accountScope, user, refreshKey, q, status, targetType, page]);
 
   function handleRefresh() {
     setRefreshKey((key) => key + 1);
   }
 
   function handleCloseHistory() {
-    setSelectedTarget(null);
+    setSelectedState({ accountScope, target: null });
     onClearInitialTarget?.();
   }
 
@@ -113,8 +210,20 @@ export default function MyReviews({ initialTarget, onClearInitialTarget }: MyRev
 
   return (
     <section className="t004-my-reviews">
-      <h2>My Reviews</h2>
-      <p>Track your submissions and admin feedback.</p>
+      <div className="t004-my-reviews-header">
+        <div>
+          <h2>My Reviews</h2>
+          <p>Track your submissions and admin feedback.</p>
+        </div>
+        <button
+          type="button"
+          className="t004-my-reviews-refresh"
+          onClick={handleRefresh}
+          disabled={loading}
+        >
+          {loading ? "Refreshing..." : "Refresh"}
+        </button>
+      </div>
 
       <div className="t004-filters">
         <input
@@ -152,13 +261,10 @@ export default function MyReviews({ initialTarget, onClearInitialTarget }: MyRev
           <option value="occurrence">Recurring occurrence</option>
           <option value="assignment">Team assignment</option>
         </select>
-        <button type="button" onClick={handleRefresh} disabled={loading}>
-          {loading ? "Refreshing..." : "Refresh"}
-        </button>
       </div>
 
       {error && (
-        <div role="alert">
+        <div className="t004-my-reviews-error" role="alert">
           <p>{error}</p>
           <button type="button" onClick={handleRefresh}>
             Retry
@@ -166,8 +272,14 @@ export default function MyReviews({ initialTarget, onClearInitialTarget }: MyRev
         </div>
       )}
 
+      {loading && reviews.length === 0 && !error && (
+        <p className="t004-my-reviews-status" role="status">
+          Loading your reviews...
+        </p>
+      )}
+
       {!loading && !error && reviews.length === 0 && (
-        <p>
+        <p className="t004-my-reviews-empty">
           {hasFilters
             ? "No reviews match your filters."
             : "Complete a task and submit it for review."}
@@ -190,8 +302,10 @@ export default function MyReviews({ initialTarget, onClearInitialTarget }: MyRev
               {reviews.map((review) => (
                 <tr key={`${review.target_type}-${review.target_id}`}>
                   <td data-label="Task">
-                    <div>{review.title}</div>
-                    <small>{TARGET_TYPE_LABELS[review.target_type]}</small>
+                    <div className="t004-review-title">{review.title}</div>
+                    <small>
+                      {TARGET_TYPE_LABELS[review.target_type] ?? review.target_type}
+                    </small>
                   </td>
                   <td data-label="Attempt">#{review.attempt_number}</td>
                   <td data-label="Submitted">{formatDate(review.submitted_at)}</td>
@@ -202,9 +316,12 @@ export default function MyReviews({ initialTarget, onClearInitialTarget }: MyRev
                     <button
                       type="button"
                       onClick={() =>
-                        setSelectedTarget({
-                          target_type: review.target_type,
-                          target_id: review.target_id,
+                        setSelectedState({
+                          accountScope,
+                          target: {
+                            target_type: review.target_type,
+                            target_id: review.target_id,
+                          },
                         })
                       }
                     >
@@ -219,7 +336,7 @@ export default function MyReviews({ initialTarget, onClearInitialTarget }: MyRev
           <div className="t004-pagination">
             <button
               type="button"
-              onClick={() => setPage((current) => current - 1)}
+              onClick={() => setPage((current) => Math.max(1, current - 1))}
               disabled={loading || page <= 1}
             >
               Previous
@@ -229,7 +346,7 @@ export default function MyReviews({ initialTarget, onClearInitialTarget }: MyRev
             </span>
             <button
               type="button"
-              onClick={() => setPage((current) => current + 1)}
+              onClick={() => setPage((current) => Math.min(totalPages, current + 1))}
               disabled={loading || page >= totalPages}
             >
               Next
@@ -239,7 +356,10 @@ export default function MyReviews({ initialTarget, onClearInitialTarget }: MyRev
       )}
 
       {selectedTarget && (
-        <ReviewHistoryModal target={selectedTarget} onClose={handleCloseHistory} />
+        <ReviewHistoryModal
+          target={selectedTarget}
+          onClose={handleCloseHistory}
+        />
       )}
     </section>
   );
