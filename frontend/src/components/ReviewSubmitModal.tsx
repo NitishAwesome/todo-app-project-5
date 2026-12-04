@@ -226,6 +226,7 @@ export default function ReviewSubmitModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby="t004-submit-title"
+        aria-describedby="t004-submit-description"
       >
         <header className="t004-submit-header">
           <div className="t004-submit-heading">
@@ -255,7 +256,7 @@ export default function ReviewSubmitModal({
 
         <form onSubmit={handleSubmit} noValidate className="t004-submit-form">
           <div className="t004-submit-body">
-            <p className="t004-submit-info">
+            <p className="t004-submit-info" id="t004-submit-description">
               A snapshot of this task and your notes will be shared with
               eligible admins for review.
             </p>
