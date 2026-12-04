@@ -1,14 +1,31 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useMemo } from "react";
+import { useAuth } from "../context/AuthContext";
+import { useReviewStatuses } from "../hooks/useReviewStatuses";
 import { teamApi } from "../teamAPI";
 import type { TaskAssignment, AssignmentDiscussion } from "../types/team";
+import type { ReviewItem, ReviewTarget } from "../types/review";
+import ReviewTargetActions from "./ReviewTargetActions";
 import { ExclamationTriangleIcon } from "./Icons";
 import "./UserAssignedTasks.css";
 
 interface UserAssignedTasksProps {
   onTasksChanged?: () => void;
+  onOpenReviewSubmit?: (
+    target: ReviewTarget,
+    title: string,
+    latest: ReviewItem | null
+  ) => void;
+  onOpenReviewHistory?: (target: ReviewTarget) => void;
+  reviewRefreshSignal?: number;
 }
 
-export default function UserAssignedTasks({ onTasksChanged }: UserAssignedTasksProps) {
+export default function UserAssignedTasks({
+  onTasksChanged,
+  onOpenReviewSubmit,
+  onOpenReviewHistory,
+  reviewRefreshSignal,
+}: UserAssignedTasksProps) {
+  const { user } = useAuth();
   const [assignments, setAssignments] = useState<TaskAssignment[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -55,6 +72,33 @@ export default function UserAssignedTasks({ onTasksChanged }: UserAssignedTasksP
     loadAssignments();
   }, [loadAssignments]);
 
+  // T-004: Batched review status lookup keyed by actual assignment ID (never team_task_id)
+  const assignmentReviewTargets = useMemo<ReviewTarget[]>(() => {
+    return assignments.map((a) => ({
+      target_type: "assignment" as const,
+      target_id: a.id,
+    }));
+  }, [assignments]);
+
+  const {
+    loading: reviewLoading,
+    error: reviewError,
+    refresh: refreshAssignmentReviews,
+    getStatus: getAssignmentReviewStatus,
+  } = useReviewStatuses(assignmentReviewTargets, {
+    enabled:
+      Boolean(user) &&
+      Boolean(onOpenReviewSubmit) &&
+      assignmentReviewTargets.length > 0,
+    accountKey: user?.id ?? null,
+  });
+
+  useEffect(() => {
+    if (reviewRefreshSignal && reviewRefreshSignal > 0) {
+      refreshAssignmentReviews();
+    }
+  }, [reviewRefreshSignal, refreshAssignmentReviews]);
+
   // Open Progress Modal
   const handleOpenProgressModal = (item: TaskAssignment) => {
     setSelectedAssignment(item);
@@ -90,6 +134,7 @@ export default function UserAssignedTasks({ onTasksChanged }: UserAssignedTasksP
 
       setAssignments((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
       setShowProgressModal(false);
+      refreshAssignmentReviews();
       if (onTasksChanged) onTasksChanged();
     } catch (err) {
       alert(err instanceof Error ? err.message : "Failed to update progress");
@@ -292,6 +337,29 @@ export default function UserAssignedTasks({ onTasksChanged }: UserAssignedTasksP
                         Latest note: {item.notes}
                       </div>
                     )}
+                  </div>
+                )}
+
+                {/* T-004 Review Actions (uses assignment ID; requires Completed + 100%) */}
+                {onOpenReviewSubmit && onOpenReviewHistory && (
+                  <div className="assigned-card-review-slot">
+                    <ReviewTargetActions
+                      target={{ target_type: "assignment", target_id: item.id }}
+                      title={item.task_title}
+                      completed={
+                        item.status === "Completed" &&
+                        Number(item.progress_percent) === 100
+                      }
+                      latest={getAssignmentReviewStatus({
+                        target_type: "assignment",
+                        target_id: item.id,
+                      })}
+                      loading={reviewLoading}
+                      error={reviewError ?? undefined}
+                      onRefresh={refreshAssignmentReviews}
+                      onSubmit={onOpenReviewSubmit}
+                      onViewFeedback={onOpenReviewHistory}
+                    />
                   </div>
                 )}
 

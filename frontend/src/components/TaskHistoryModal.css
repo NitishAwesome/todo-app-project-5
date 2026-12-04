@@ -379,3 +379,9 @@
     grid-template-columns: repeat(2, 1fr);
   }
 }
+
+.thm-occ-review-slot {
+  width: 100%;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border, #e2e8f0);
+}

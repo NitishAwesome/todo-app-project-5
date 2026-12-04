@@ -1078,3 +1078,9 @@
 
 [data-theme="dark"] .bulk-btn-success { color: #34d399; }
 [data-theme="dark"] .bulk-btn-danger { color: #f87171; }
+
+.task-review-actions-slot {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border, #e2e8f0);
+}

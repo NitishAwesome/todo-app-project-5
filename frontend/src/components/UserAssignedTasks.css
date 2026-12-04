@@ -245,3 +245,8 @@
   border-color: var(--border, #334155);
   color: var(--text-secondary, #cbd5e1);
 }
+
+.assigned-card-review-slot {
+  padding-top: 0.65rem;
+  border-top: 1px dashed var(--border, #e2e8f0);
+}

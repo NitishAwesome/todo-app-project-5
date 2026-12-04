@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useAuth } from "../context/AuthContext";
+import { useReviewStatuses } from "../hooks/useReviewStatuses";
 import { recurrenceApi } from "../recurrenceAPI";
 import type { TaskHistoryResponse, TaskOccurrence } from "../types/recurrence";
+import type { ReviewItem, ReviewTarget } from "../types/review";
+import ReviewTargetActions from "./ReviewTargetActions";
 import {
   CheckIcon,
   FlameIcon,
@@ -17,6 +21,13 @@ interface TaskHistoryModalProps {
   taskId: number | null;
   onClose: () => void;
   onChanged?: () => void;
+  onOpenReviewSubmit?: (
+    target: ReviewTarget,
+    title: string,
+    latest: ReviewItem | null
+  ) => void;
+  onOpenReviewHistory?: (target: ReviewTarget) => void;
+  reviewRefreshSignal?: number;
 }
 
 const WEEKDAY_HEADERS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -26,7 +37,11 @@ export default function TaskHistoryModal({
   taskId,
   onClose,
   onChanged,
+  onOpenReviewSubmit,
+  onOpenReviewHistory,
+  reviewRefreshSignal,
 }: TaskHistoryModalProps) {
+  const { user } = useAuth();
   const [period, setPeriod] = useState<"daily" | "weekly" | "monthly" | "all">("all");
   const [history, setHistory] = useState<TaskHistoryResponse | null>(null);
   const [loading, setLoading] = useState(false);
@@ -37,6 +52,33 @@ export default function TaskHistoryModal({
   const [rescheduleDate, setRescheduleDate] = useState("");
   const [rescheduleTime, setRescheduleTime] = useState("");
   const [calMonth, setCalMonth] = useState(() => new Date());
+
+  const occReviewTargets = useMemo<ReviewTarget[]>(() => {
+    if (!open || !history?.occurrences) return [];
+    return history.occurrences
+      .filter((o) => o.status !== "Deleted")
+      .map((o) => ({ target_type: "occurrence" as const, target_id: o.id }));
+  }, [open, history]);
+
+  const {
+    loading: reviewLoading,
+    error: reviewError,
+    refresh: refreshOccurrenceReviews,
+    getStatus: getOccurrenceReviewStatus,
+  } = useReviewStatuses(occReviewTargets, {
+    enabled:
+      open &&
+      Boolean(user) &&
+      Boolean(onOpenReviewSubmit) &&
+      occReviewTargets.length > 0,
+    accountKey: user?.id ?? null,
+  });
+
+  useEffect(() => {
+    if (open && reviewRefreshSignal && reviewRefreshSignal > 0) {
+      refreshOccurrenceReviews();
+    }
+  }, [open, reviewRefreshSignal, refreshOccurrenceReviews]);
 
   const loadHistory = useCallback(async () => {
     if (!open || !taskId) return;
@@ -87,6 +129,7 @@ export default function TaskHistoryModal({
 
   const notifyAndReload = async () => {
     await loadHistory();
+    refreshOccurrenceReviews();
     onChanged?.();
   };
 
@@ -478,6 +521,36 @@ export default function TaskHistoryModal({
                           </button>
                         </div>
                       )}
+
+                      {onOpenReviewSubmit &&
+                        onOpenReviewHistory &&
+                        occ.status !== "Deleted" && (
+                          <div className="thm-occ-review-slot">
+                            <ReviewTargetActions
+                              target={{
+                                target_type: "occurrence",
+                                target_id: occ.id,
+                              }}
+                              title={occ.title_override || history.task_title}
+                              completed={occ.status === "Completed"}
+                              latest={getOccurrenceReviewStatus({
+                                target_type: "occurrence",
+                                target_id: occ.id,
+                              })}
+                              loading={reviewLoading}
+                              error={reviewError ?? undefined}
+                              onRefresh={refreshOccurrenceReviews}
+                              onSubmit={(tgt, ttl, lat) => {
+                                onClose();
+                                onOpenReviewSubmit(tgt, ttl, lat);
+                              }}
+                              onViewFeedback={(tgt) => {
+                                onClose();
+                                onOpenReviewHistory(tgt);
+                              }}
+                            />
+                          </div>
+                        )}
                     </div>
                   ))
                 )}

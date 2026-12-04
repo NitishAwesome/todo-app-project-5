@@ -1,10 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useAuth } from "../context/AuthContext";
+import { useReviewStatuses } from "../hooks/useReviewStatuses";
 import { taskApi, categoryApi } from "../taskAPI";
 import { subtaskApi, tagApi } from "../productivityAPI";
 import { recurrenceApi } from "../recurrenceAPI";
 import { trashApi } from "../trashAPI";
 import type { Task, TaskStatus, Category } from "../types/task";
 import type { Tag } from "../types/productivity";
+import type { ReviewItem, ReviewTarget } from "../types/review";
+import ReviewTargetActions from "./ReviewTargetActions";
 import TaskCard from "./TaskCard";
 import TaskToolbar, {
   DEFAULT_FILTERS,
@@ -21,13 +25,24 @@ interface TaskWorkspaceProps {
   onEdit: (task: Task) => void;
   onAddTask?: () => void;
   initialStatusFilter?: StatusFilter;
+  onOpenReviewSubmit?: (
+    target: ReviewTarget,
+    title: string,
+    latest: ReviewItem | null
+  ) => void;
+  onOpenReviewHistory?: (target: ReviewTarget) => void;
+  reviewRefreshSignal?: number;
 }
 
 export default function TaskWorkspace({
   onEdit,
   onAddTask,
   initialStatusFilter,
+  onOpenReviewSubmit,
+  onOpenReviewHistory,
+  reviewRefreshSignal,
 }: TaskWorkspaceProps) {
+  const { user } = useAuth();
   const [tasks, setTasks] = useState<Task[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [tags, setTags] = useState<Tag[]>([]);
@@ -389,6 +404,32 @@ export default function TaskWorkspace({
     });
   }, [tasks, filters]);
 
+  // T-004: Batched review status lookup for visible non-recurring tasks
+  const taskReviewTargets = useMemo<ReviewTarget[]>(() => {
+    return visibleTasks
+      .filter((t) => !t.is_recurring)
+      .map((t) => ({ target_type: "task" as const, target_id: t.id }));
+  }, [visibleTasks]);
+
+  const {
+    loading: reviewStatusesLoading,
+    error: reviewStatusesError,
+    refresh: refreshTaskReviewStatuses,
+    getStatus: getTaskReviewStatus,
+  } = useReviewStatuses(taskReviewTargets, {
+    enabled:
+      Boolean(user) &&
+      Boolean(onOpenReviewSubmit) &&
+      taskReviewTargets.length > 0,
+    accountKey: user?.id ?? null,
+  });
+
+  useEffect(() => {
+    if (reviewRefreshSignal && reviewRefreshSignal > 0) {
+      refreshTaskReviewStatuses();
+    }
+  }, [reviewRefreshSignal, refreshTaskReviewStatuses]);
+
   // Loading state
   if (loading) {
     return (
@@ -680,21 +721,46 @@ export default function TaskWorkspace({
         </div>
       ) : (
         <ul className="planova-tasks-list" aria-label="Tasks list">
-          {visibleTasks.map((task) => (
-            <TaskCard
-              key={task.id}
-              task={task}
-              categoriesMap={categoriesMap}
-              onStatusChange={handleStatusChange}
-              onDelete={handleDelete}
-              onEdit={onEdit}
-              onViewHistory={(t) => setHistoryTaskId(t.id)}
-              onSkipOccurrence={handleSkipOccurrence}
-              onToggleSubtask={handleToggleSubtask}
-              selected={selectedIds.includes(task.id)}
-              onToggleSelect={toggleSelectTask}
-            />
-          ))}
+          {visibleTasks.map((task) => {
+            const isEligiblePersonalTarget =
+              !task.is_recurring &&
+              Boolean(onOpenReviewSubmit) &&
+              Boolean(onOpenReviewHistory);
+
+            return (
+              <TaskCard
+                key={task.id}
+                task={task}
+                categoriesMap={categoriesMap}
+                onStatusChange={handleStatusChange}
+                onDelete={handleDelete}
+                onEdit={onEdit}
+                onViewHistory={(t) => setHistoryTaskId(t.id)}
+                onSkipOccurrence={handleSkipOccurrence}
+                onToggleSubtask={handleToggleSubtask}
+                selected={selectedIds.includes(task.id)}
+                onToggleSelect={toggleSelectTask}
+                reviewActions={
+                  isEligiblePersonalTarget ? (
+                    <ReviewTargetActions
+                      target={{ target_type: "task", target_id: task.id }}
+                      title={task.title}
+                      completed={task.status === "Completed"}
+                      latest={getTaskReviewStatus({
+                        target_type: "task",
+                        target_id: task.id,
+                      })}
+                      loading={reviewStatusesLoading}
+                      error={reviewStatusesError ?? undefined}
+                      onRefresh={refreshTaskReviewStatuses}
+                      onSubmit={onOpenReviewSubmit!}
+                      onViewFeedback={onOpenReviewHistory!}
+                    />
+                  ) : undefined
+                }
+              />
+            );
+          })}
         </ul>
       )}
 
@@ -704,6 +770,9 @@ export default function TaskWorkspace({
         taskId={historyTaskId}
         onClose={() => setHistoryTaskId(null)}
         onChanged={loadData}
+        onOpenReviewSubmit={onOpenReviewSubmit}
+        onOpenReviewHistory={onOpenReviewHistory}
+        reviewRefreshSignal={reviewRefreshSignal}
       />
     </div>
   );
