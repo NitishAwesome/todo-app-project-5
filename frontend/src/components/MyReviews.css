@@ -316,6 +316,35 @@
   border-left: 3px solid var(--warning);
 }
 
+.t004-history-resubmit-btn {
+  margin-top: 10px;
+  background: var(--primary) !important;
+  color: #ffffff !important;
+  border-color: var(--primary) !important;
+}
+
+.t004-history-resubmit-btn:hover:not(:disabled) {
+  background: var(--primary-hover) !important;
+  color: #ffffff !important;
+}
+
+.t004-my-reviews-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.t004-my-reviews-resubmit-btn {
+  background: var(--primary) !important;
+  color: #ffffff !important;
+  border-color: var(--primary) !important;
+}
+
+.t004-my-reviews-resubmit-btn:hover:not(:disabled) {
+  background: var(--primary-hover) !important;
+  color: #ffffff !important;
+}
+
 .t004-history-guidance--danger {
   background: var(--danger-light);
   color: var(--danger-text);

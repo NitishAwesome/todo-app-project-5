@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAuth } from "../context/AuthContext";
 import { useReviewStatuses } from "../hooks/useReviewStatuses";
 import { taskApi, categoryApi } from "../taskAPI";
@@ -66,15 +66,37 @@ export default function TaskWorkspace({
     occurrenceId?: number | null;
   } | null>(null);
 
-  // T-004: 1-click shortcut to submit a just-completed recurring occurrence directly from the workspace banner
-  const [completedOccQuickSubmit, setCompletedOccQuickSubmit] = useState<{
+  // T-004: 1-click shortcut to submit a just-completed task/occurrence directly from the workspace banner
+  const [quickReviewBanner, setQuickReviewBanner] = useState<{
     target: ReviewTarget;
     title: string;
-    scheduledDate: string;
+    latest: ReviewItem | null;
+    ctaLabel: string;
   } | null>(null);
+  const bannerTimerRef = useRef<number | null>(null);
+
+  const scheduleBannerClear = useCallback((ms: number) => {
+    if (bannerTimerRef.current !== null) {
+      window.clearTimeout(bannerTimerRef.current);
+    }
+    bannerTimerRef.current = window.setTimeout(() => {
+      setActionSuccess("");
+      setUndoTarget(null);
+      setQuickReviewBanner(null);
+      bannerTimerRef.current = null;
+    }, ms);
+  }, []);
 
   useEffect(() => {
-    setCompletedOccQuickSubmit(null);
+    return () => {
+      if (bannerTimerRef.current !== null) {
+        window.clearTimeout(bannerTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    setQuickReviewBanner(null);
     setUndoTarget(null);
     setActionSuccess("");
   }, [user?.id]);
@@ -188,7 +210,7 @@ export default function TaskWorkspace({
   async function handleStatusChange(task: Task, status: TaskStatus) {
     setActionError("");
     setActionSuccess("");
-    setCompletedOccQuickSubmit(null);
+    setQuickReviewBanner(null);
     const completingOcc =
       task.is_recurring && status === "Completed" && task.active_occurrence
         ? task.active_occurrence
@@ -202,25 +224,47 @@ export default function TaskWorkspace({
       });
       setTasks((prev) => prev.map((t) => (t.id === task.id ? updated : t)));
       if (completingOcc && onOpenReviewSubmit) {
-        setCompletedOccQuickSubmit({
+        setQuickReviewBanner({
           target: { target_type: "occurrence", target_id: completingOcc.id },
           title: completingOcc.title_override || task.title,
-          scheduledDate: completingOcc.scheduled_date,
+          latest: null,
+          ctaLabel: `Submit occurrence (${completingOcc.scheduled_date}) for review`,
         });
         setActionSuccess(
           `Completed "${task.title}" (${completingOcc.scheduled_date}). Ready to submit this occurrence for review.`
         );
-        setTimeout(() => {
-          setActionSuccess("");
-          setCompletedOccQuickSubmit(null);
-        }, 10000);
+        scheduleBannerClear(10000);
+      } else if (!task.is_recurring && status === "Completed" && onOpenReviewSubmit) {
+        const currentLatest = getTaskReviewStatus({
+          target_type: "task",
+          target_id: task.id,
+        });
+        const isEligible =
+          currentLatest === null ||
+          currentLatest?.review_status === "changes_requested";
+        if (isEligible) {
+          setQuickReviewBanner({
+            target: { target_type: "task", target_id: task.id },
+            title: task.title,
+            latest: currentLatest ?? null,
+            ctaLabel:
+              currentLatest?.review_status === "changes_requested"
+                ? "Resubmit for review"
+                : "Submit for review",
+          });
+          setActionSuccess(`Completed "${task.title}". Great work!`);
+          scheduleBannerClear(10000);
+        } else {
+          setActionSuccess(`Completed "${task.title}". Great work!`);
+          scheduleBannerClear(3500);
+        }
       } else {
         setActionSuccess(
           status === "Completed"
             ? `Completed "${task.title}". Great work!`
             : `Moved "${task.title}" to ${status}.`
         );
-        setTimeout(() => setActionSuccess(""), 3500);
+        scheduleBannerClear(3500);
       }
     } catch (e) {
       const errWithStatus = e as Error & { status?: number };
@@ -500,19 +544,19 @@ export default function TaskWorkspace({
         <div className="workspace-banner workspace-banner-success" role="status">
           <span>{actionSuccess}</span>
           <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-            {completedOccQuickSubmit && onOpenReviewSubmit && (
+            {quickReviewBanner && onOpenReviewSubmit && (
               <button
                 type="button"
                 className="btn btn-primary"
                 style={{ padding: "4px 12px", fontSize: "0.8rem" }}
                 onClick={() => {
-                  const item = completedOccQuickSubmit;
+                  const item = quickReviewBanner;
                   setActionSuccess("");
-                  setCompletedOccQuickSubmit(null);
-                  onOpenReviewSubmit(item.target, item.title, null);
+                  setQuickReviewBanner(null);
+                  onOpenReviewSubmit(item.target, item.title, item.latest);
                 }}
               >
-                Submit occurrence ({completedOccQuickSubmit.scheduledDate}) for review
+                {quickReviewBanner.ctaLabel}
               </button>
             )}
             {undoTarget && (
@@ -530,7 +574,7 @@ export default function TaskWorkspace({
               onClick={() => {
                 setActionSuccess("");
                 setUndoTarget(null);
-                setCompletedOccQuickSubmit(null);
+                setQuickReviewBanner(null);
               }}
             >
               &times;

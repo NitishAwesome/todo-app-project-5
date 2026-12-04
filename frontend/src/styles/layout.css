@@ -559,8 +559,8 @@
 
 @media (max-width: 640px) {
   .navbar {
-    padding: 8px 12px;
-    gap: 8px;
+    padding: 8px 10px;
+    gap: 6px;
     flex-wrap: wrap;
   }
 
@@ -575,7 +575,7 @@
   }
 
   .navbar-right {
-    gap: 6px;
+    gap: 4px;
     flex-wrap: wrap;
     max-width: 100%;
   }
@@ -584,10 +584,12 @@
     padding: 2px;
   }
 
+  .mobile-toggle-btn,
+  .navbar-btn-theme,
   .navbar-btn-add,
   .navbar-btn-logout {
-    min-width: 38px;
-    min-height: 38px;
+    min-width: 40px;
+    min-height: 40px;
     padding: 8px;
     justify-content: center;
   }

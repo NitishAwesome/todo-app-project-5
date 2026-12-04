@@ -96,6 +96,10 @@ export default function TaskHistoryModal({
   }, [open, taskId, period]);
 
   useEffect(() => {
+    setStatusFilter("all");
+  }, [open, taskId]);
+
+  useEffect(() => {
     loadHistory();
   }, [loadHistory]);
 

@@ -229,6 +229,26 @@ export default function AdminReviewCenter({
     setRefreshTick((t) => t + 1);
   }, []);
 
+  const nextPendingItem =
+    items.find(
+      (entry) =>
+        entry.review_status === "pending_review" && entry.id !== activeSubmissionId
+    ) ?? null;
+
+  const handleOpenNextPending = useCallback(
+    (nextId: number) => {
+      const nextInitial = items.find((entry) => entry.id === nextId) ?? null;
+      setActiveInitialItem(nextInitial);
+      setActiveSubmissionId(nextId);
+    },
+    [items]
+  );
+
+  const handleKpiFilterSelect = (nextStatus: ReviewStatus) => {
+    setStatusFilter((prev) => (prev === nextStatus ? "all" : nextStatus));
+    setPage(1);
+  };
+
   const hasCustomFilters =
     debouncedSearch !== "" ||
     statusFilter !== "pending_review" ||
@@ -315,13 +335,20 @@ export default function AdminReviewCenter({
         </div>
       )}
 
-      {/* Four Status Summary Cards */}
+      {/* Four Clickable Status Summary Cards */}
       <div
         className="t004-admin-kpi-grid"
         role="region"
         aria-label="Review submission statistics"
       >
-        <div className="t004-admin-kpi-card">
+        <button
+          type="button"
+          className={`t004-admin-kpi-card ${
+            statusFilter === "pending_review" ? "is-active" : ""
+          }`}
+          aria-pressed={statusFilter === "pending_review"}
+          onClick={() => handleKpiFilterSelect("pending_review")}
+        >
           <div className="t004-admin-kpi-top">
             <span className="t004-admin-kpi-label">Pending Review</span>
             <span
@@ -337,9 +364,16 @@ export default function AdminReviewCenter({
             </div>
           )}
           <span className="t004-admin-kpi-hint">Submission attempts awaiting decision</span>
-        </div>
+        </button>
 
-        <div className="t004-admin-kpi-card">
+        <button
+          type="button"
+          className={`t004-admin-kpi-card ${
+            statusFilter === "approved" ? "is-active" : ""
+          }`}
+          aria-pressed={statusFilter === "approved"}
+          onClick={() => handleKpiFilterSelect("approved")}
+        >
           <div className="t004-admin-kpi-top">
             <span className="t004-admin-kpi-label">Approved</span>
             <span
@@ -355,9 +389,16 @@ export default function AdminReviewCenter({
             </div>
           )}
           <span className="t004-admin-kpi-hint">Approved submission attempts</span>
-        </div>
+        </button>
 
-        <div className="t004-admin-kpi-card">
+        <button
+          type="button"
+          className={`t004-admin-kpi-card ${
+            statusFilter === "changes_requested" ? "is-active" : ""
+          }`}
+          aria-pressed={statusFilter === "changes_requested"}
+          onClick={() => handleKpiFilterSelect("changes_requested")}
+        >
           <div className="t004-admin-kpi-top">
             <span className="t004-admin-kpi-label">Changes Requested</span>
             <span
@@ -376,9 +417,16 @@ export default function AdminReviewCenter({
             </div>
           )}
           <span className="t004-admin-kpi-hint">Attempts returned for revision</span>
-        </div>
+        </button>
 
-        <div className="t004-admin-kpi-card">
+        <button
+          type="button"
+          className={`t004-admin-kpi-card ${
+            statusFilter === "rejected" ? "is-active" : ""
+          }`}
+          aria-pressed={statusFilter === "rejected"}
+          onClick={() => handleKpiFilterSelect("rejected")}
+        >
           <div className="t004-admin-kpi-top">
             <span className="t004-admin-kpi-label">Rejected</span>
             <span
@@ -394,7 +442,7 @@ export default function AdminReviewCenter({
             </div>
           )}
           <span className="t004-admin-kpi-hint">Rejected submission attempts</span>
-        </div>
+        </button>
       </div>
 
       {/* Search & Filters */}
@@ -674,6 +722,8 @@ export default function AdminReviewCenter({
       <AdminReviewDetailModal
         submissionId={activeSubmissionId}
         initialItem={activeInitialItem}
+        nextPendingSubmissionId={nextPendingItem?.id ?? null}
+        onOpenNextPending={handleOpenNextPending}
         onClose={handleCloseDetail}
         onDecisionSuccess={handleDecisionSuccess}
         onConflictRefresh={handleConflictRefresh}

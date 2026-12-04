@@ -16,6 +16,12 @@ const PAGE_SIZE = 20;
 interface MyReviewsProps {
   initialTarget?: ReviewTarget;
   onClearInitialTarget?: () => void;
+  onOpenReviewSubmit?: (
+    target: ReviewTarget,
+    title: string,
+    latest: ReviewItem | null
+  ) => void;
+  reviewRefreshSignal?: number;
 }
 
 function formatDate(iso: string): string {
@@ -46,6 +52,8 @@ const STATUS_OPTIONS: { value: ReviewStatus; label: string }[] = [
 export default function MyReviews({
   initialTarget,
   onClearInitialTarget,
+  onOpenReviewSubmit,
+  reviewRefreshSignal,
 }: MyReviewsProps) {
   const { user } = useAuth();
   const accountScope = user ? `${user.id}:${user.role}` : "anonymous";
@@ -195,7 +203,7 @@ export default function MyReviews({
       });
 
     return () => controller.abort();
-  }, [accountScope, user, refreshKey, q, status, targetType, page]);
+  }, [accountScope, user, refreshKey, reviewRefreshSignal, q, status, targetType, page]);
 
   function handleRefresh() {
     setRefreshKey((key) => key + 1);
@@ -313,20 +321,41 @@ export default function MyReviews({
                     <ReviewStatusBadge status={review.review_status} />
                   </td>
                   <td data-label="Feedback">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setSelectedState({
-                          accountScope,
-                          target: {
-                            target_type: review.target_type,
-                            target_id: review.target_id,
-                          },
-                        })
-                      }
-                    >
-                      View feedback
-                    </button>
+                    <div className="t004-my-reviews-actions">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSelectedState({
+                            accountScope,
+                            target: {
+                              target_type: review.target_type,
+                              target_id: review.target_id,
+                            },
+                          })
+                        }
+                      >
+                        View feedback
+                      </button>
+                      {review.review_status === "changes_requested" &&
+                        onOpenReviewSubmit && (
+                          <button
+                            type="button"
+                            className="t004-my-reviews-resubmit-btn"
+                            onClick={() =>
+                              onOpenReviewSubmit(
+                                {
+                                  target_type: review.target_type,
+                                  target_id: review.target_id,
+                                },
+                                review.title,
+                                review
+                              )
+                            }
+                          >
+                            Resubmit
+                          </button>
+                        )}
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -359,6 +388,7 @@ export default function MyReviews({
         <ReviewHistoryModal
           target={selectedTarget}
           onClose={handleCloseHistory}
+          onResubmit={onOpenReviewSubmit}
         />
       )}
     </section>

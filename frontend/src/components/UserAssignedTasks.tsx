@@ -42,12 +42,15 @@ export default function UserAssignedTasks({
   const [progressVal, setProgressVal] = useState(0);
   const [notesVal, setNotesVal] = useState("");
   const [blockersVal, setBlockersVal] = useState("");
+  const [checklistItems, setChecklistItems] = useState<Array<{ id: number; text: string; done: boolean }>>([]);
+  const [progressError, setProgressError] = useState("");
   const [updating, setUpdating] = useState(false);
 
   // Discussion Modal State
   const [showDiscussionModal, setShowDiscussionModal] = useState(false);
   const [discussions, setDiscussions] = useState<AssignmentDiscussion[]>([]);
   const [newDiscussionMsg, setNewDiscussionMsg] = useState("");
+  const [discussionError, setDiscussionError] = useState("");
   const [sendingMsg, setSendingMsg] = useState(false);
 
   // Fetch my assigned tasks
@@ -99,6 +102,27 @@ export default function UserAssignedTasks({
     }
   }, [reviewRefreshSignal, refreshAssignmentReviews]);
 
+  // Normalize checklist items from checklist_state or team task template checklist
+  const normalizeAssignmentChecklist = (
+    item: TaskAssignment
+  ): Array<{ id: number; text: string; done: boolean }> => {
+    const stateList = Array.isArray(item.checklist_state) ? item.checklist_state : [];
+    const templateList = Array.isArray(item.task_checklist) ? item.task_checklist : [];
+    const source = stateList.length > 0 ? stateList : templateList;
+    return source
+      .map((entry: any, idx: number) => {
+        if (typeof entry === "string") {
+          return { id: idx + 1, text: entry, done: false };
+        }
+        return {
+          id: typeof entry?.id === "number" ? entry.id : idx + 1,
+          text: String(entry?.text ?? entry?.label ?? `Item ${idx + 1}`),
+          done: Boolean(entry?.done ?? entry?.completed ?? false),
+        };
+      })
+      .filter((entry) => entry.text.trim().length > 0);
+  };
+
   // Open Progress Modal
   const handleOpenProgressModal = (item: TaskAssignment) => {
     setSelectedAssignment(item);
@@ -106,6 +130,8 @@ export default function UserAssignedTasks({
     setProgressVal(item.progress_percent || 0);
     setNotesVal(item.notes || "");
     setBlockersVal(item.blockers || "");
+    setChecklistItems(normalizeAssignmentChecklist(item));
+    setProgressError("");
     setShowProgressModal(true);
   };
 
@@ -114,7 +140,7 @@ export default function UserAssignedTasks({
     setProgressVal(newPercent);
     if (newPercent === 100) {
       setStatusVal("Completed");
-    } else if (newPercent > 0 && statusVal === "Pending") {
+    } else if (statusVal === "Completed" || (newPercent > 0 && statusVal === "Pending")) {
       setStatusVal("InProgress");
     }
   };
@@ -124,12 +150,14 @@ export default function UserAssignedTasks({
     e.preventDefault();
     if (!selectedAssignment) return;
     setUpdating(true);
+    setProgressError("");
     try {
       const updated = await teamApi.updateAssignmentProgress(selectedAssignment.id, {
         status: statusVal,
         progress_percent: progressVal,
         notes: notesVal.trim() || undefined,
         blockers: blockersVal.trim() || undefined,
+        checklist_state: checklistItems.length > 0 ? checklistItems : undefined,
       });
 
       setAssignments((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
@@ -137,7 +165,7 @@ export default function UserAssignedTasks({
       refreshAssignmentReviews();
       if (onTasksChanged) onTasksChanged();
     } catch (err) {
-      alert(err instanceof Error ? err.message : "Failed to update progress");
+      setProgressError(err instanceof Error ? err.message : "Failed to update progress");
     } finally {
       setUpdating(false);
     }
@@ -146,12 +174,13 @@ export default function UserAssignedTasks({
   // Open Discussion Modal
   const handleOpenDiscussion = async (item: TaskAssignment) => {
     setSelectedAssignment(item);
+    setDiscussionError("");
     setShowDiscussionModal(true);
     try {
       const thread = await teamApi.getAssignmentDiscussions(item.id);
       setDiscussions(thread);
     } catch (err) {
-      console.error("Failed to load discussions:", err);
+      setDiscussionError(err instanceof Error ? err.message : "Failed to load discussions");
     }
   };
 
@@ -159,6 +188,7 @@ export default function UserAssignedTasks({
   const handleSendMessage = async () => {
     if (!selectedAssignment || !newDiscussionMsg.trim()) return;
     setSendingMsg(true);
+    setDiscussionError("");
     try {
       const msg = await teamApi.sendDiscussionMessage(selectedAssignment.id, {
         message: newDiscussionMsg.trim(),
@@ -167,7 +197,7 @@ export default function UserAssignedTasks({
       setDiscussions((prev) => [...prev, msg]);
       setNewDiscussionMsg("");
     } catch (err) {
-      alert(err instanceof Error ? err.message : "Failed to send message");
+      setDiscussionError(err instanceof Error ? err.message : "Failed to send message");
     } finally {
       setSendingMsg(false);
     }
@@ -360,6 +390,11 @@ export default function UserAssignedTasks({
                       onSubmit={onOpenReviewSubmit}
                       onViewFeedback={onOpenReviewHistory}
                     />
+                    {item.status === "Completed" && Number(item.progress_percent) < 100 && (
+                      <p className="assigned-review-hint">
+                        Set progress to 100% via Update to submit this assignment for review.
+                      </p>
+                    )}
                   </div>
                 )}
 
@@ -478,6 +513,30 @@ export default function UserAssignedTasks({
                   />
                 </div>
 
+                {/* Interactive Checklist Items */}
+                {checklistItems.length > 0 && (
+                  <div>
+                    <span className="form-group-label">Assignment Checklist</span>
+                    <div className="assigned-checklist-edit">
+                      {checklistItems.map((chk, idx) => (
+                        <label key={chk.id} className="assigned-checklist-item">
+                          <input
+                            type="checkbox"
+                            checked={chk.done}
+                            onChange={(e) => {
+                              const checked = e.target.checked;
+                              setChecklistItems((prev) =>
+                                prev.map((c, i) => (i === idx ? { ...c, done: checked } : c))
+                              );
+                            }}
+                          />
+                          <span>{chk.text}</span>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 {/* Blockers */}
                 <div>
                   <label className="form-group-label" htmlFor="progress-blockers-input" style={{ color: blockersVal ? "#dc2626" : "inherit" }}>
@@ -495,6 +554,12 @@ export default function UserAssignedTasks({
                     Reporting a blocker will notify your administrator.
                   </span>
                 </div>
+
+                {progressError && (
+                  <div className="assigned-inline-error" role="alert">
+                    {progressError}
+                  </div>
+                )}
               </div>
 
               <div className="planova-modal-footer">
@@ -562,6 +627,12 @@ export default function UserAssignedTasks({
                   ))
                 )}
               </div>
+
+              {discussionError && (
+                <div className="assigned-inline-error" role="alert">
+                  {discussionError}
+                </div>
+              )}
 
               <div className="discussion-input-box">
                 <input

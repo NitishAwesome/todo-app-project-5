@@ -250,3 +250,44 @@
   padding-top: 0.65rem;
   border-top: 1px dashed var(--border, #e2e8f0);
 }
+
+.assigned-review-hint {
+  margin: 6px 0 0;
+  font-size: 0.78rem;
+  color: var(--muted, #64748b);
+}
+
+.assigned-checklist-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 150px;
+  overflow-y: auto;
+  padding: 8px;
+  border: 1px solid var(--border, #e2e8f0);
+  border-radius: 8px;
+  background: var(--bg, #f8fafc);
+}
+
+.assigned-checklist-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.85rem;
+  color: var(--text, #0f172a);
+  cursor: pointer;
+}
+
+.assigned-inline-error {
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--danger-light, #fef2f2);
+  color: var(--danger-text, #991b1b);
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  font-size: 0.82rem;
+}
+
+[data-theme="dark"] .assigned-checklist-edit {
+  background: #0d1424;
+  border-color: var(--border, #334155);
+}

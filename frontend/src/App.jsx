@@ -348,6 +348,10 @@ function AuthenticatedApp({ onNavigateHome }) {
 
   // Quick status toggle directly from the Dashboard
   const handleDashboardStatusChange = async (task, newStatus) => {
+    const completingOcc =
+      task.is_recurring && newStatus === "Completed" && task.active_occurrence
+        ? task.active_occurrence
+        : null;
     try {
       const updated = await taskApi.update(task.id, {
         status: newStatus,
@@ -357,6 +361,17 @@ function AuthenticatedApp({ onNavigateHome }) {
       });
       setDashTasks((prev) => prev.map((t) => (t.id === task.id ? updated : t)));
       setRefreshKey((prev) => prev + 1);
+      if (completingOcc) {
+        setReviewSuccessNotice({
+          scope: reviewAccountScope,
+          message: `Completed "${task.title}" (${completingOcc.scheduled_date}). You can submit this occurrence from My Tasks.`,
+        });
+      } else if (newStatus === "Completed") {
+        setReviewSuccessNotice({
+          scope: reviewAccountScope,
+          message: `Completed "${task.title}". Open My Tasks or Completed to submit for review.`,
+        });
+      }
     } catch (err) {
       if (err?.status === 409 && newStatus === "Completed") {
         const override = window.confirm(
@@ -618,6 +633,8 @@ function AuthenticatedApp({ onNavigateHome }) {
           key={reviewAccountScope}
           initialTarget={scopedUserReviewTarget}
           onClearInitialTarget={handleClearUserReviewTarget}
+          onOpenReviewSubmit={handleOpenReviewSubmit}
+          reviewRefreshSignal={reviewRefreshSignal}
         />
       )}
 
@@ -657,6 +674,7 @@ function AuthenticatedApp({ onNavigateHome }) {
           key={`history-${reviewAccountScope}-${activeReviewModal.target.target_type}-${activeReviewModal.target.target_id}`}
           target={activeReviewModal.target}
           onClose={handleCloseReviewModal}
+          onResubmit={handleOpenReviewSubmit}
         />
       )}
 

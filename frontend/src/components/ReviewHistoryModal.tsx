@@ -8,6 +8,11 @@ import "./MyReviews.css";
 interface ReviewHistoryModalProps {
   target: ReviewTarget;
   onClose: () => void;
+  onResubmit?: (
+    target: ReviewTarget,
+    title: string,
+    latest: ReviewItem | null
+  ) => void;
 }
 
 const HISTORY_PAGE_SIZE = 20;
@@ -41,6 +46,7 @@ function isSafeHttpUrl(rawUrl: string): boolean {
 export default function ReviewHistoryModal({
   target,
   onClose,
+  onResubmit,
 }: ReviewHistoryModalProps) {
   const { user } = useAuth();
   const scopeKey = `${user?.id ?? "anon"}:${target.target_type}:${target.target_id}`;
@@ -324,10 +330,24 @@ export default function ReviewHistoryModal({
 
                 {isLatestAttempt &&
                   attempt.review_status === "changes_requested" && (
-                    <p className="t004-history-guidance t004-history-guidance--warning">
-                      The admin asked for changes. Update your work, then resubmit
-                      it from the task.
-                    </p>
+                    <div className="t004-history-guidance t004-history-guidance--warning">
+                      <p style={{ margin: 0 }}>
+                        The admin asked for changes. Update your work, then resubmit
+                        {onResubmit ? " below or from the task." : " it from the task."}
+                      </p>
+                      {onResubmit && (
+                        <button
+                          type="button"
+                          className="t004-history-resubmit-btn"
+                          onClick={() => {
+                            onClose();
+                            onResubmit(target, attempt.title, attempt);
+                          }}
+                        >
+                          Resubmit for review
+                        </button>
+                      )}
+                    </div>
                   )}
                 {isLatestAttempt && attempt.review_status === "rejected" && (
                   <p className="t004-history-guidance t004-history-guidance--danger">

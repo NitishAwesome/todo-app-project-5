@@ -10,6 +10,8 @@ import ReviewStatusBadge from "./ReviewStatusBadge";
 export interface AdminReviewDetailModalProps {
   submissionId: number | null;
   initialItem?: ReviewItem | null;
+  nextPendingSubmissionId?: number | null;
+  onOpenNextPending?: (submissionId: number) => void;
   onClose: () => void;
   onDecisionSuccess: (updatedItem: ReviewItem, message: string) => void;
   onConflictRefresh: () => void;
@@ -70,6 +72,8 @@ function getSafeExternalUrl(rawUrl: string | null | undefined): string | null {
 export default function AdminReviewDetailModal({
   submissionId,
   initialItem = null,
+  nextPendingSubmissionId = null,
+  onOpenNextPending,
   onClose,
   onDecisionSuccess,
   onConflictRefresh,
@@ -1071,6 +1075,19 @@ export default function AdminReviewDetailModal({
           >
             {isPending ? "Cancel" : "Close"}
           </button>
+
+          {!isPending &&
+            actionSuccess &&
+            nextPendingSubmissionId &&
+            onOpenNextPending && (
+              <button
+                type="button"
+                className="t004-admin-btn t004-admin-btn--primary"
+                onClick={() => onOpenNextPending(nextPendingSubmissionId)}
+              >
+                Next Pending
+              </button>
+            )}
 
           {isPending && !confirmingReject && (
             <button

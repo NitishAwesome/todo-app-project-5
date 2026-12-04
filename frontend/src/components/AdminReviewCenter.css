@@ -138,6 +138,8 @@
 }
 
 .t004-admin-kpi-card {
+  width: 100%;
+  text-align: left;
   background: var(--surface, #ffffff);
   border: 1px solid var(--border, #e2e8f0);
   border-radius: var(--radius-lg, 14px);
@@ -146,9 +148,26 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.t004-admin-kpi-card:hover {
+  border-color: var(--primary, #4f46e5);
+}
+
+.t004-admin-kpi-card.is-active {
+  border-color: var(--primary, #4f46e5);
+  box-shadow: 0 0 0 2px var(--primary-glow, rgba(79, 70, 229, 0.16));
+}
+
+.t004-admin-kpi-card:focus-visible {
+  outline: 2px solid var(--border-focus, #6366f1);
+  outline-offset: 2px;
 }
 
 .t004-admin-kpi-top {
+  width: 100%;
   display: flex;
   align-items: center;
   justify-content: space-between;
