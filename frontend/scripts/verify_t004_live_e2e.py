@@ -1,19 +1,24 @@
 """
 Reproducible Live End-to-End Browser Verification Suite for Planova T-004.
 
-Authored by Nitish Banshilal Gupta (Group 5 Leader) for Phase 3 Release Readiness.
+Authored by Nitish Banshilal Gupta (Group 5 Leader).
 Runs real FastAPI (Uvicorn) + real Vite frontend + real Chromium (Playwright) against
 the dedicated disposable local database `planova_t004_test` (MariaDB InnoDB) with
-zero mock backend APIs for normal application workflows.
+strict multi-layer database safety boundaries.
 
 Usage:
-  python frontend/scripts/verify_t004_live_e2e.py
+  T004_E2E_ALLOW_DISPOSABLE_DB=1 python frontend/scripts/verify_t004_live_e2e.py
+  python frontend/scripts/verify_t004_live_e2e.py --allow-disposable-db
+
+Required safety authorization:
+  T004_E2E_ALLOW_DISPOSABLE_DB=1 (or T004_DISPOSABLE_TEST_DB=1, or --allow-disposable-db)
 
 Optional environment overrides:
   PLAYWRIGHT_PYTHON   Path to Python interpreter containing `playwright`
   T004_E2E_DB_HOST    Defaults to .env.test DB_HOST (must be localhost / 127.0.0.1)
   T004_E2E_DB_PORT    Defaults to .env.test DB_PORT (must not be 4000)
   T004_E2E_DB_NAME    Defaults to planova_t004_test (must match ^planova_t004_[a-z0-9_]*test$)
+  T004_E2E_DB_SSL     Must remain false / 0 / empty
   T004_E2E_API_PORT   Defaults to an ephemeral free localhost port (fallback 18000)
   T004_E2E_APP_PORT   Defaults to an ephemeral free localhost port (fallback 15173)
 """
@@ -21,6 +26,7 @@ Optional environment overrides:
 from __future__ import annotations
 
 import argparse
+from dataclasses import dataclass
 from datetime import date, datetime, timezone
 import hashlib
 import json
@@ -33,6 +39,7 @@ import sys
 import tempfile
 import time
 import urllib.request
+import uuid
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 BACKEND_DIR = REPO_ROOT / "fastapi-backend"
@@ -40,6 +47,292 @@ FRONTEND_DIR = REPO_ROOT / "frontend"
 SCREENSHOT_DIR = REPO_ROOT / "docs" / "verification" / "t004-phase3"
 
 _DISPOSABLE_DB_RE = re.compile(r"^planova_t004_[a-z0-9_]*test$")
+_RUN_ID_RE = re.compile(r"^[a-f0-9]{8,32}$")
+_E2E_EMAIL_RE = re.compile(r"^e2e_([a-f0-9]{8,32})_(user_a|user_b|admin_a|admin_b)@example\.com$")
+_FORBIDDEN_BASE_DBS = frozenset(
+    {"todo_app", "todo_app_test", "mysql", "information_schema", "performance_schema", "sys"}
+)
+_REQUIRED_T004_TABLES = frozenset(
+    {
+        "schema_migrations",
+        "users",
+        "tasks",
+        "task_recurrence_rules",
+        "task_occurrences",
+        "team_tasks",
+        "task_assignments",
+        "notifications",
+        "task_review_submissions",
+        "task_review_feedback",
+    }
+)
+
+
+class E2EDatabaseSafetyError(RuntimeError):
+    """Raised when target database fails isolation, schema, or ownership validation."""
+
+
+@dataclass(frozen=True)
+class E2EDbTarget:
+    host: str
+    port: int
+    db_name: str
+    db_user: str
+    db_pass: str
+    jwt_secret: str
+    run_id: str
+
+    def redacted_secrets(self) -> tuple[str, ...]:
+        return tuple(s for s in (self.db_pass, self.jwt_secret) if s)
+
+
+def _redact_secrets(text: str, secrets: tuple[str, ...]) -> str:
+    cleaned = text
+    for secret in secrets:
+        if secret:
+            cleaned = cleaned.replace(secret, "<REDACTED>")
+    return cleaned
+
+
+def _parse_dotenv_safe(path: Path) -> dict[str, str]:
+    if not path.exists():
+        return {}
+    try:
+        from dotenv import dotenv_values
+        raw = dotenv_values(str(path))
+        return {k: (v or "") for k, v in raw.items()}
+    except ImportError:
+        parsed: dict[str, str] = {}
+        for raw_line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            parsed[k.strip()] = v.strip().strip("'\"")
+        return parsed
+
+
+def validate_e2e_db_target(
+    *,
+    allow_disposable: bool = False,
+    run_id: str | None = None,
+    require_run_id: bool = False,
+) -> E2EDbTarget:
+    """
+    Centralized strict target database validation used identically across
+    orchestrator, --seed, and --cleanup entry points before any DB connection.
+    """
+    authorized = (
+        allow_disposable
+        or (os.environ.get("T004_E2E_ALLOW_DISPOSABLE_DB") or "").strip() == "1"
+        or (os.environ.get("T004_DISPOSABLE_TEST_DB") or "").strip() == "1"
+    )
+    if not authorized:
+        raise E2EDatabaseSafetyError(
+            "BLOCKED_UNSAFE_DB: Explicit disposable DB authorization required "
+            "(set T004_E2E_ALLOW_DISPOSABLE_DB=1 or pass --allow-disposable-db)."
+        )
+
+    main_cfg = _parse_dotenv_safe(BACKEND_DIR / ".env")
+    test_cfg = _parse_dotenv_safe(BACKEND_DIR / ".env.test")
+
+    host = (os.environ.get("T004_E2E_DB_HOST") or test_cfg.get("DB_HOST") or "localhost").strip()
+    port_raw = (os.environ.get("T004_E2E_DB_PORT") or test_cfg.get("DB_PORT") or "3306").strip()
+    ssl_raw = (os.environ.get("T004_E2E_DB_SSL") or test_cfg.get("DB_SSL") or "false").strip().lower()
+    db_name = (os.environ.get("T004_E2E_DB_NAME") or "planova_t004_test").strip()
+    db_user = (os.environ.get("T004_E2E_DB_USER") or test_cfg.get("DB_USER") or "").strip()
+    db_pass = os.environ.get("T004_E2E_DB_PASSWORD")
+    if db_pass is None:
+        db_pass = test_cfg.get("DB_PASSWORD") or ""
+    jwt_secret = test_cfg.get("SECRET_KEY") or test_cfg.get("JWT_SECRET_KEY") or ""
+
+    if not host or "tidb" in host.lower() or host.lower() not in ("localhost", "127.0.0.1"):
+        raise E2EDatabaseSafetyError(
+            f"BLOCKED_UNSAFE_DB: Refusing non-local or TiDB host '{host or '<empty>'}'."
+        )
+
+    try:
+        port = int(port_raw)
+    except ValueError as exc:
+        raise E2EDatabaseSafetyError(f"BLOCKED_UNSAFE_DB: Invalid DB port '{port_raw}'.") from exc
+    if port == 4000 or port <= 0 or port > 65535:
+        raise E2EDatabaseSafetyError(f"BLOCKED_UNSAFE_DB: Refusing unsafe DB port {port}.")
+
+    if ssl_raw not in ("", "false", "0", "no"):
+        raise E2EDatabaseSafetyError(
+            f"BLOCKED_UNSAFE_DB: Refusing TLS/cloud DB_SSL='{ssl_raw}' for local disposable E2E run."
+        )
+
+    forbidden = set(_FORBIDDEN_BASE_DBS)
+    main_db = (main_cfg.get("DB_NAME") or "").strip().lower()
+    if main_db:
+        forbidden.add(main_db)
+    test_db = (test_cfg.get("DB_NAME") or "").strip().lower()
+    if test_db and (test_cfg.get("T004_DISPOSABLE_TEST_DB") or "").strip() != "1":
+        forbidden.add(test_db)
+
+    if db_name.lower() in forbidden:
+        raise E2EDatabaseSafetyError(
+            f"BLOCKED_UNSAFE_DB: Database '{db_name}' matches protected development/production/system config."
+        )
+    if not _DISPOSABLE_DB_RE.match(db_name):
+        raise E2EDatabaseSafetyError(
+            f"BLOCKED_UNSAFE_DB: Database '{db_name}' must be explicitly designated as ^planova_t004_[a-z0-9_]*test$."
+        )
+
+    resolved_run_id = (run_id or os.environ.get("T004_E2E_RUN_ID") or "").strip()
+    if require_run_id:
+        if not _RUN_ID_RE.match(resolved_run_id):
+            raise E2EDatabaseSafetyError(
+                "BLOCKED_UNSAFE_DB: Valid hex --run-id required for isolated cleanup ownership."
+            )
+    elif not resolved_run_id:
+        resolved_run_id = uuid.uuid4().hex[:12]
+    elif not _RUN_ID_RE.match(resolved_run_id):
+        raise E2EDatabaseSafetyError("BLOCKED_UNSAFE_DB: Invalid E2E run_id format.")
+
+    return E2EDbTarget(
+        host=host,
+        port=port,
+        db_name=db_name,
+        db_user=db_user,
+        db_pass=db_pass,
+        jwt_secret=jwt_secret,
+        run_id=resolved_run_id,
+    )
+
+
+def _connect_validated_db(target: E2EDbTarget):
+    import pymysql
+
+    return pymysql.connect(
+        host=target.host,
+        port=target.port,
+        user=target.db_user,
+        password=target.db_pass,
+        database=target.db_name,
+        autocommit=False,
+    )
+
+
+def _verify_connected_disposable_schema(cur, expected_db: str) -> None:
+    cur.execute("SELECT DATABASE()")
+    actual_row = cur.fetchone()
+    actual_db = actual_row[0] if actual_row else None
+    if actual_db != expected_db:
+        raise E2EDatabaseSafetyError(
+            f"BLOCKED_UNSAFE_DB: Connected database mismatch (expected '{expected_db}', got '{actual_db}')."
+        )
+
+    cur.execute("SHOW TABLES")
+    tables = {row[0] for row in cur.fetchall()}
+    missing = sorted(_REQUIRED_T004_TABLES - tables)
+    if missing:
+        raise E2EDatabaseSafetyError(
+            f"BLOCKED_UNSAFE_DB: Target '{expected_db}' missing required T-004 schema tables: {missing}"
+        )
+
+    cur.execute("SELECT version FROM schema_migrations WHERE version = 'v9_task_review_system'")
+    if cur.fetchone() is None:
+        raise E2EDatabaseSafetyError(
+            f"BLOCKED_UNSAFE_DB: Target '{expected_db}' does not have migration v9_task_review_system applied."
+        )
+
+    cur.execute("SHOW TABLE STATUS WHERE Name = 'task_review_submissions'")
+    status_row = cur.fetchone()
+    engine = status_row[1] if status_row and len(status_row) > 1 else None
+    if engine != "InnoDB":
+        raise E2EDatabaseSafetyError(
+            f"BLOCKED_UNSAFE_DB: Target '{expected_db}' must use InnoDB engine (got '{engine}')."
+        )
+
+
+def _verify_empty_for_seed(cur, expected_db: str) -> None:
+    cur.execute("SELECT id, email FROM users LIMIT 10")
+    user_rows = cur.fetchall()
+    non_e2e = [email for _, email in user_rows if not _E2E_EMAIL_RE.match(email or "")]
+    if non_e2e:
+        raise E2EDatabaseSafetyError(
+            f"BLOCKED_UNRELATED_DATA: Target '{expected_db}' contains unrelated user data; refusing seed."
+        )
+    if user_rows:
+        raise E2EDatabaseSafetyError(
+            f"BLOCKED_CONCURRENT_OR_STALE_DATA: Target '{expected_db}' already has active/stale E2E rows; refusing to overwrite."
+        )
+
+    for tbl in ("tasks", "team_tasks", "task_review_submissions", "task_review_feedback"):
+        cur.execute(f"SELECT COUNT(*) FROM `{tbl}`")
+        cnt = int(cur.fetchone()[0])
+        if cnt != 0:
+            raise E2EDatabaseSafetyError(
+                f"BLOCKED_UNRELATED_DATA: Target '{expected_db}.{tbl}' is non-empty ({cnt} rows); refusing seed."
+            )
+
+
+def _delete_run_owned_fixtures(cur, target: E2EDbTarget) -> int:
+    cur.execute("SELECT id, email FROM users")
+    all_users = cur.fetchall()
+    non_e2e = [email for _, email in all_users if not _E2E_EMAIL_RE.match(email or "")]
+    if non_e2e:
+        raise E2EDatabaseSafetyError(
+            f"BLOCKED_UNRELATED_DATA: Target '{target.db_name}' contains unrelated user rows; refusing cleanup."
+        )
+
+    prefix = f"e2e_{target.run_id}_"
+    run_user_ids = [int(uid) for uid, email in all_users if (email or "").startswith(prefix)]
+    if not run_user_ids:
+        return 0
+
+    placeholders = ", ".join(["%s"] * len(run_user_ids))
+    cur.execute(
+        f"SELECT id FROM task_review_submissions WHERE submitted_by IN ({placeholders}) OR assigned_admin_id IN ({placeholders})",
+        run_user_ids + run_user_ids,
+    )
+    sub_ids = [int(r[0]) for r in cur.fetchall()]
+    if sub_ids:
+        sub_ph = ", ".join(["%s"] * len(sub_ids))
+        cur.execute(f"DELETE FROM task_review_feedback WHERE submission_id IN ({sub_ph})", sub_ids)
+        cur.execute(f"DELETE FROM task_review_submissions WHERE id IN ({sub_ph})", sub_ids)
+    cur.execute(f"DELETE FROM task_review_feedback WHERE reviewed_by IN ({placeholders})", run_user_ids)
+
+    cur.execute(f"DELETE FROM notifications WHERE user_id IN ({placeholders})", run_user_ids)
+    cur.execute(
+        f"DELETE FROM assignment_discussions WHERE sender_id IN ({placeholders}) OR assignment_id IN (SELECT id FROM task_assignments WHERE user_id IN ({placeholders}) OR team_task_id IN (SELECT id FROM team_tasks WHERE admin_id IN ({placeholders})))",
+        run_user_ids * 3,
+    )
+    cur.execute(
+        f"DELETE FROM task_occurrence_subtask_states WHERE occurrence_id IN (SELECT id FROM task_occurrences WHERE user_id IN ({placeholders}))",
+        run_user_ids,
+    )
+    cur.execute(
+        f"DELETE FROM task_activity_logs WHERE actor_user_id IN ({placeholders}) OR task_id IN (SELECT id FROM tasks WHERE user_id IN ({placeholders}))",
+        run_user_ids + run_user_ids,
+    )
+    cur.execute(
+        f"DELETE FROM task_tags WHERE task_id IN (SELECT id FROM tasks WHERE user_id IN ({placeholders}))",
+        run_user_ids,
+    )
+    cur.execute(
+        f"DELETE FROM task_dependencies WHERE user_id IN ({placeholders}) OR task_id IN (SELECT id FROM tasks WHERE user_id IN ({placeholders}))",
+        run_user_ids + run_user_ids,
+    )
+    cur.execute(f"DELETE FROM reminders WHERE user_id IN ({placeholders})", run_user_ids)
+    cur.execute(f"DELETE FROM subtasks WHERE user_id IN ({placeholders})", run_user_ids)
+    cur.execute(f"DELETE FROM habit_logs WHERE user_id IN ({placeholders})", run_user_ids)
+    cur.execute(f"DELETE FROM habits WHERE user_id IN ({placeholders})", run_user_ids)
+    cur.execute(
+        f"DELETE FROM task_assignments WHERE user_id IN ({placeholders}) OR team_task_id IN (SELECT id FROM team_tasks WHERE admin_id IN ({placeholders}))",
+        run_user_ids + run_user_ids,
+    )
+    cur.execute(f"DELETE FROM team_tasks WHERE admin_id IN ({placeholders})", run_user_ids)
+    cur.execute(f"DELETE FROM task_occurrences WHERE user_id IN ({placeholders})", run_user_ids)
+    cur.execute(f"DELETE FROM task_recurrence_rules WHERE user_id IN ({placeholders})", run_user_ids)
+    cur.execute(f"DELETE FROM tasks WHERE user_id IN ({placeholders})", run_user_ids)
+    cur.execute(f"DELETE FROM tags WHERE user_id IN ({placeholders})", run_user_ids)
+    cur.execute(f"DELETE FROM categories WHERE user_id IN ({placeholders})", run_user_ids)
+    cur.execute(f"DELETE FROM user_preferences WHERE user_id IN ({placeholders})", run_user_ids)
+    cur.execute(f"DELETE FROM users WHERE id IN ({placeholders})", run_user_ids)
+    return len(run_user_ids)
 
 
 def _sha256(path: Path) -> str:
@@ -122,179 +415,202 @@ def _terminate_tree(proc: subprocess.Popen[str] | None) -> None:
             proc.kill()
 
 
-def _run_seed_command() -> int:
-    """Seed isolated synthetic fixtures into planova_t004_test (executed under backend python)."""
-    from dotenv import dotenv_values
-    import pymysql
+def _acquire_db_op_lock(cur, timeout_sec: int = 5) -> None:
+    cur.execute("SELECT GET_LOCK('planova_t004_e2e_dbop', %s)", (timeout_sec,))
+    row = cur.fetchone()
+    if not row or int(row[0] or 0) != 1:
+        raise E2EDatabaseSafetyError(
+            "BLOCKED_CONCURRENT_RUN: Another E2E database operation is currently active on disposable target."
+        )
+
+
+def _run_seed_command(allow_disposable: bool = False, run_id: str | None = None) -> int:
+    """Seed isolated run-owned synthetic fixtures into planova_t004_test atomically."""
+    target = validate_e2e_db_target(
+        allow_disposable=allow_disposable,
+        run_id=run_id,
+        require_run_id=True,
+    )
 
     sys.path.insert(0, str(BACKEND_DIR))
     from app.services.auth_service import hash_password
 
-    env_test = BACKEND_DIR / ".env.test"
-    cfg = dotenv_values(str(env_test)) if env_test.exists() else {}
-    host = (os.environ.get("T004_E2E_DB_HOST") or cfg.get("DB_HOST") or "localhost").strip()
-    port = int((os.environ.get("T004_E2E_DB_PORT") or cfg.get("DB_PORT") or "3306").strip())
-    db_name = (os.environ.get("T004_E2E_DB_NAME") or "planova_t004_test").strip()
-    db_user = (os.environ.get("T004_E2E_DB_USER") or cfg.get("DB_USER") or "").strip()
-    db_pass = os.environ.get("T004_E2E_DB_PASSWORD")
-    if db_pass is None:
-        db_pass = cfg.get("DB_PASSWORD") or ""
+    conn = None
+    cur = None
+    try:
+        conn = _connect_validated_db(target)
+        cur = conn.cursor()
+        _acquire_db_op_lock(cur, timeout_sec=5)
+        _verify_connected_disposable_schema(cur, target.db_name)
+        _verify_empty_for_seed(cur, target.db_name)
 
-    if "tidb" in host.lower() or host.lower() not in ("localhost", "127.0.0.1") or port == 4000:
-        raise RuntimeError(f"Refusing unsafe non-local database target {host}:{port}")
-    if not _DISPOSABLE_DB_RE.match(db_name):
-        raise RuntimeError(f"Refusing non-disposable database name '{db_name}'")
+        pw = "PlanovaE2E!123"
+        pw_hash = hash_password(pw)
+        today_iso = date.today().isoformat()
+        now_naive = datetime.now(timezone.utc).replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
 
-    conn = pymysql.connect(host=host, port=port, user=db_user, password=db_pass, database=db_name)
-    cur = conn.cursor()
-    cur.execute("SELECT DATABASE()")
-    assert cur.fetchone()[0] == db_name
+        run_emails = {
+            role: f"e2e_{target.run_id}_{role}@example.com"
+            for role in ("user_a", "user_b", "admin_a", "admin_b")
+        }
 
-    cur.execute("SET FOREIGN_KEY_CHECKS=0")
-    cur.execute("SHOW TABLES")
-    for (tbl,) in cur.fetchall():
-        if tbl != "schema_migrations":
-            cur.execute(f"TRUNCATE TABLE `{tbl}`")
-    cur.execute("SET FOREIGN_KEY_CHECKS=1")
-    conn.commit()
+        users: dict[str, int] = {}
+        for key, name, role in [
+            ("user_a", "E2E Normal User", "User"),
+            ("user_b", "E2E Secondary User", "User"),
+            ("admin_a", "E2E Admin Reviewer A", "Admin"),
+            ("admin_b", "E2E Admin Reviewer B", "Admin"),
+        ]:
+            cur.execute(
+                "INSERT INTO users (name, email, password_hash, role, is_active) VALUES (%s, %s, %s, %s, 1)",
+                (name, run_emails[key], pw_hash, role),
+            )
+            users[key] = cur.lastrowid
 
-    pw = "PlanovaE2E!123"
-    pw_hash = hash_password(pw)
-    today_iso = date.today().isoformat()
-    now_naive = datetime.now(timezone.utc).replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
+        titles = {
+            "incomplete_task_title": "E2E Incomplete Task",
+            "personal_task_title": "E2E Personal Workflow Task",
+            "reject_task_title": "E2E Rejection Target Task",
+            "recurring_parent_title": "E2E Recurring Series Parent",
+            "occurrence_title": "E2E Recurring Occ 1",
+            "assignment_title": "E2E Team Assignment 100",
+            "user_b_task_title": "E2E User B Isolated Task",
+        }
 
-    users: dict[str, int] = {}
-    for key, name, email, role in [
-        ("user_a", "E2E Normal User", "e2e_user_a@example.com", "User"),
-        ("user_b", "E2E Secondary User", "e2e_user_b@example.com", "User"),
-        ("admin_a", "E2E Admin Reviewer A", "e2e_admin_a@example.com", "Admin"),
-        ("admin_b", "E2E Admin Reviewer B", "e2e_admin_b@example.com", "Admin"),
-    ]:
         cur.execute(
-            "INSERT INTO users (name, email, password_hash, role, is_active) VALUES (%s, %s, %s, %s, 1)",
-            (name, email, pw_hash, role),
+            "INSERT INTO tasks (user_id, title, description, status, priority, due_date, is_recurring) VALUES (%s, %s, %s, 'Pending', 'Low', %s, 0)",
+            (users["user_a"], titles["incomplete_task_title"], "Still pending work", today_iso),
         )
-        users[key] = cur.lastrowid
+        incomplete_task_id = cur.lastrowid
 
-    titles = {
-        "incomplete_task_title": "E2E Incomplete Task",
-        "personal_task_title": "E2E Personal Workflow Task",
-        "reject_task_title": "E2E Rejection Target Task",
-        "recurring_parent_title": "E2E Recurring Series Parent",
-        "occurrence_title": "E2E Recurring Occ 1",
-        "assignment_title": "E2E Team Assignment 100",
-        "user_b_task_title": "E2E User B Isolated Task",
-    }
+        cur.execute(
+            "INSERT INTO tasks (user_id, title, description, status, priority, due_date, is_recurring) VALUES (%s, %s, %s, 'Pending', 'High', %s, 0)",
+            (users["user_a"], titles["personal_task_title"], "Toggle completed then submit", today_iso),
+        )
+        cur.execute(
+            "INSERT INTO tasks (user_id, title, description, status, priority, due_date, is_recurring) VALUES (%s, %s, %s, 'Completed', 'Medium', %s, 0)",
+            (users["user_a"], titles["reject_task_title"], "Completed candidate to reject", today_iso),
+        )
+        cur.execute(
+            "INSERT INTO tasks (user_id, title, description, status, priority, due_date, is_recurring) VALUES (%s, %s, %s, 'Pending', 'High', %s, 1)",
+            (users["user_a"], titles["recurring_parent_title"], "Recurring daily parent", today_iso),
+        )
+        rec_parent_id = cur.lastrowid
 
-    cur.execute(
-        "INSERT INTO tasks (user_id, title, description, status, priority, due_date, is_recurring) VALUES (%s, %s, %s, 'Pending', 'Low', %s, 0)",
-        (users["user_a"], titles["incomplete_task_title"], "Still pending work", today_iso),
-    )
-    incomplete_task_id = cur.lastrowid
+        cur.execute(
+            """INSERT INTO task_recurrence_rules
+            (task_id, user_id, frequency, interval_value, interval_unit, start_date, timezone, end_type, generated_count, status)
+            VALUES (%s, %s, 'daily', 1, 'day', %s, 'UTC', 'never', 1, 'active')""",
+            (rec_parent_id, users["user_a"], today_iso),
+        )
+        rule_id = cur.lastrowid
 
-    cur.execute(
-        "INSERT INTO tasks (user_id, title, description, status, priority, due_date, is_recurring) VALUES (%s, %s, %s, 'Pending', 'High', %s, 0)",
-        (users["user_a"], titles["personal_task_title"], "Toggle completed then submit", today_iso),
-    )
-    cur.execute(
-        "INSERT INTO tasks (user_id, title, description, status, priority, due_date, is_recurring) VALUES (%s, %s, %s, 'Completed', 'Medium', %s, 0)",
-        (users["user_a"], titles["reject_task_title"], "Completed candidate to reject", today_iso),
-    )
-    cur.execute(
-        "INSERT INTO tasks (user_id, title, description, status, priority, due_date, is_recurring) VALUES (%s, %s, %s, 'Pending', 'High', %s, 1)",
-        (users["user_a"], titles["recurring_parent_title"], "Recurring daily parent", today_iso),
-    )
-    rec_parent_id = cur.lastrowid
+        cur.execute(
+            """INSERT INTO task_occurrences
+            (recurrence_rule_id, task_id, user_id, occurrence_index, original_date, scheduled_date, status, completed_at, is_exception, title_override, description_override, priority_override)
+            VALUES (%s, %s, %s, 1, %s, %s, 'Completed', %s, 1, %s, 'Completed single occurrence snapshot', 'High')""",
+            (rule_id, rec_parent_id, users["user_a"], today_iso, today_iso, now_naive, titles["occurrence_title"]),
+        )
 
-    cur.execute(
-        """INSERT INTO task_recurrence_rules
-        (task_id, user_id, frequency, interval_value, interval_unit, start_date, timezone, end_type, generated_count, status)
-        VALUES (%s, %s, 'daily', 1, 'day', %s, 'UTC', 'never', 1, 'active')""",
-        (rec_parent_id, users["user_a"], today_iso),
-    )
-    rule_id = cur.lastrowid
+        cur.execute(
+            "INSERT INTO team_tasks (admin_id, title, description, instructions, priority, due_date, checklist) VALUES (%s, %s, %s, %s, 'High', %s, %s)",
+            (
+                users["admin_a"],
+                titles["assignment_title"],
+                "Shared assignment description",
+                "Submit when 100% done",
+                today_iso,
+                json.dumps([{"id": 1, "text": "Finish implementation", "done": False}]),
+            ),
+        )
+        team_task_id = cur.lastrowid
+        cur.execute(
+            "INSERT INTO task_assignments (team_task_id, user_id, status, progress_percent, completed_at, checklist_state) VALUES (%s, %s, 'Completed', 100, %s, %s)",
+            (team_task_id, users["user_a"], now_naive, json.dumps([{"id": 1, "text": "Finish implementation", "done": True}])),
+        )
+        assignment_id = cur.lastrowid
 
-    cur.execute(
-        """INSERT INTO task_occurrences
-        (recurrence_rule_id, task_id, user_id, occurrence_index, original_date, scheduled_date, status, completed_at, is_exception, title_override, description_override, priority_override)
-        VALUES (%s, %s, %s, 1, %s, %s, 'Completed', %s, 1, %s, 'Completed single occurrence snapshot', 'High')""",
-        (rule_id, rec_parent_id, users["user_a"], today_iso, today_iso, now_naive, titles["occurrence_title"]),
-    )
+        cur.execute(
+            "INSERT INTO notifications (user_id, title, message, type, is_read, task_id) VALUES (%s, %s, %s, 'reminder', 0, %s)",
+            (users["user_a"], "E2E Task Reminder", "Reminder: check pending E2E Incomplete Task", incomplete_task_id),
+        )
+        cur.execute(
+            "INSERT INTO notifications (user_id, title, message, type, is_read, assignment_id) VALUES (%s, %s, %s, 'team_assignment', 0, %s)",
+            (users["user_a"], "E2E Assignment Update", "Assigned team task ready for completion", assignment_id),
+        )
 
-    cur.execute(
-        "INSERT INTO team_tasks (admin_id, title, description, instructions, priority, due_date, checklist) VALUES (%s, %s, %s, %s, 'High', %s, %s)",
-        (
-            users["admin_a"],
-            titles["assignment_title"],
-            "Shared assignment description",
-            "Submit when 100% done",
-            today_iso,
-            json.dumps([{"id": 1, "text": "Finish implementation", "done": False}]),
-        ),
-    )
-    team_task_id = cur.lastrowid
-    cur.execute(
-        "INSERT INTO task_assignments (team_task_id, user_id, status, progress_percent, completed_at, checklist_state) VALUES (%s, %s, 'Completed', 100, %s, %s)",
-        (team_task_id, users["user_a"], now_naive, json.dumps([{"id": 1, "text": "Finish implementation", "done": True}])),
-    )
-    assignment_id = cur.lastrowid
+        cur.execute(
+            "INSERT INTO tasks (user_id, title, description, status, priority, due_date, is_recurring) VALUES (%s, %s, %s, 'Completed', 'Low', %s, 0)",
+            (users["user_b"], titles["user_b_task_title"], "Secondary account isolated task", today_iso),
+        )
 
-    # Legacy reminder & team_assignment notifications for regression verification
-    cur.execute(
-        "INSERT INTO notifications (user_id, title, message, type, is_read, task_id) VALUES (%s, %s, %s, 'reminder', 0, %s)",
-        (users["user_a"], "E2E Task Reminder", "Reminder: check pending E2E Incomplete Task", incomplete_task_id),
-    )
-    cur.execute(
-        "INSERT INTO notifications (user_id, title, message, type, is_read, assignment_id) VALUES (%s, %s, %s, 'team_assignment', 0, %s)",
-        (users["user_a"], "E2E Assignment Update", "Assigned team task ready for completion", assignment_id),
-    )
-
-    # User B private isolated task
-    cur.execute(
-        "INSERT INTO tasks (user_id, title, description, status, priority, due_date, is_recurring) VALUES (%s, %s, %s, 'Completed', 'Low', %s, 0)",
-        (users["user_b"], titles["user_b_task_title"], "Secondary account isolated task", today_iso),
-    )
-
-    conn.commit()
-    conn.close()
+        conn.commit()
+    except Exception as exc:
+        if conn is not None:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+        raise RuntimeError(_redact_secrets(f"Seed aborted and rolled back: {exc}", target.redacted_secrets())) from None
+    finally:
+        if cur is not None:
+            try:
+                cur.execute("SELECT RELEASE_LOCK('planova_t004_e2e_dbop')")
+            except Exception:
+                pass
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
     payload = {
-        "user_a": {"email": "e2e_user_a@example.com", "password": pw},
-        "user_b": {"email": "e2e_user_b@example.com", "password": pw},
-        "admin_a": {"email": "e2e_admin_a@example.com", "password": pw},
-        "admin_b": {"email": "e2e_admin_b@example.com", "password": pw},
+        "run_id": target.run_id,
+        "user_a": {"email": run_emails["user_a"], "password": pw},
+        "user_b": {"email": run_emails["user_b"], "password": pw},
+        "admin_a": {"email": run_emails["admin_a"], "password": pw},
+        "admin_b": {"email": run_emails["admin_b"], "password": pw},
         **titles,
     }
     print(json.dumps(payload))
     return 0
 
 
-def _run_cleanup_command() -> int:
-    from dotenv import dotenv_values
-    import pymysql
+def _run_cleanup_command(allow_disposable: bool = False, run_id: str | None = None) -> int:
+    """Safely clean ONLY fixtures owned by the validated E2E run_id."""
+    target = validate_e2e_db_target(
+        allow_disposable=allow_disposable,
+        run_id=run_id,
+        require_run_id=True,
+    )
 
-    env_test = BACKEND_DIR / ".env.test"
-    cfg = dotenv_values(str(env_test)) if env_test.exists() else {}
-    host = (os.environ.get("T004_E2E_DB_HOST") or cfg.get("DB_HOST") or "localhost").strip()
-    port = int((os.environ.get("T004_E2E_DB_PORT") or cfg.get("DB_PORT") or "3306").strip())
-    db_name = (os.environ.get("T004_E2E_DB_NAME") or "planova_t004_test").strip()
-    db_user = (os.environ.get("T004_E2E_DB_USER") or cfg.get("DB_USER") or "").strip()
-    db_pass = os.environ.get("T004_E2E_DB_PASSWORD")
-    if db_pass is None:
-        db_pass = cfg.get("DB_PASSWORD") or ""
-
-    if not _DISPOSABLE_DB_RE.match(db_name):
-        raise RuntimeError(f"Refusing non-disposable cleanup target '{db_name}'")
-    conn = pymysql.connect(host=host, port=port, user=db_user, password=db_pass, database=db_name)
-    cur = conn.cursor()
-    cur.execute("SET FOREIGN_KEY_CHECKS=0")
-    cur.execute("SHOW TABLES")
-    for (tbl,) in cur.fetchall():
-        if tbl != "schema_migrations":
-            cur.execute(f"TRUNCATE TABLE `{tbl}`")
-    cur.execute("SET FOREIGN_KEY_CHECKS=1")
-    conn.commit()
-    conn.close()
+    conn = None
+    cur = None
+    try:
+        conn = _connect_validated_db(target)
+        cur = conn.cursor()
+        _acquire_db_op_lock(cur, timeout_sec=5)
+        _verify_connected_disposable_schema(cur, target.db_name)
+        _delete_run_owned_fixtures(cur, target)
+        conn.commit()
+    except Exception as exc:
+        if conn is not None:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+        raise RuntimeError(_redact_secrets(f"Cleanup aborted: {exc}", target.redacted_secrets())) from None
+    finally:
+        if cur is not None:
+            try:
+                cur.execute("SELECT RELEASE_LOCK('planova_t004_e2e_dbop')")
+            except Exception:
+                pass
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
     return 0
 
 
@@ -785,8 +1101,55 @@ def _run_browser_worker(fixture_json: str, app_url: str, api_url: str) -> int:
     return 0
 
 
-def _run_orchestrator() -> int:
-    from dotenv import dotenv_values
+class _RunLock:
+    """Exclusive cross-process lock preventing concurrent live E2E runs on the same disposable DB."""
+
+    def __init__(self, db_name: str) -> None:
+        self.path = Path(tempfile.gettempdir()) / f"planova_t004_e2e_{db_name}.lock"
+        self._fp = None
+
+    def __enter__(self):
+        self._fp = open(self.path, "a+", encoding="utf-8")
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                self._fp.seek(0)
+                msvcrt.locking(self._fp.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(self._fp.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            self._fp.close()
+            self._fp = None
+            raise E2EDatabaseSafetyError(
+                f"BLOCKED_CONCURRENT_RUN: Another live E2E run already holds the lock for '{self.path.name}'."
+            ) from exc
+        return self
+
+    def __exit__(self, *_args) -> None:
+        if self._fp is None:
+            return
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                self._fp.seek(0)
+                msvcrt.locking(self._fp.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(self._fp.fileno(), fcntl.LOCK_UN)
+        except OSError:
+            pass
+        finally:
+            self._fp.close()
+            self._fp = None
+
+
+def _run_orchestrator(allow_disposable: bool = False) -> int:
+    target = validate_e2e_db_target(allow_disposable=allow_disposable, require_run_id=False)
 
     env_main = BACKEND_DIR / ".env"
     env_test = BACKEND_DIR / ".env.test"
@@ -796,146 +1159,183 @@ def _run_orchestrator() -> int:
     backend_py = _resolve_backend_python()
     playwright_py = _resolve_playwright_python()
 
-    cfg = dotenv_values(str(env_test)) if env_test.exists() else {}
-    host = (os.environ.get("T004_E2E_DB_HOST") or cfg.get("DB_HOST") or "localhost").strip()
-    port = (os.environ.get("T004_E2E_DB_PORT") or cfg.get("DB_PORT") or "3306").strip()
-    db_name = (os.environ.get("T004_E2E_DB_NAME") or "planova_t004_test").strip()
-    db_user = (os.environ.get("T004_E2E_DB_USER") or cfg.get("DB_USER") or "").strip()
-    db_pass = os.environ.get("T004_E2E_DB_PASSWORD")
-    if db_pass is None:
-        db_pass = cfg.get("DB_PASSWORD") or ""
-    jwt_secret = cfg.get("SECRET_KEY") or cfg.get("JWT_SECRET_KEY") or ""
-
-    if not _DISPOSABLE_DB_RE.match(db_name):
-        raise RuntimeError(f"Refusing non-disposable DB target '{db_name}'")
-
     api_port = int(os.environ.get("T004_E2E_API_PORT") or _find_free_port(18000))
     app_port = int(os.environ.get("T004_E2E_APP_PORT") or _find_free_port(15173))
     api_url = f"http://127.0.0.1:{api_port}"
     app_url = f"http://localhost:{app_port}"
 
-    seed_res = subprocess.run(
-        [str(backend_py), __file__, "--seed"],
-        cwd=str(REPO_ROOT),
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if seed_res.returncode != 0:
-        raise RuntimeError(f"Fixture seed failed:\n{seed_res.stdout}\n{seed_res.stderr}")
-    fixture_data = json.loads(seed_res.stdout.strip().splitlines()[-1])
+    with _RunLock(target.db_name):
+        child_env = os.environ.copy()
+        child_env["T004_E2E_ALLOW_DISPOSABLE_DB"] = "1"
+        child_env["T004_E2E_RUN_ID"] = target.run_id
+        child_env["T004_E2E_DB_HOST"] = target.host
+        child_env["T004_E2E_DB_PORT"] = str(target.port)
+        child_env["T004_E2E_DB_NAME"] = target.db_name
+        child_env["T004_E2E_DB_SSL"] = "false"
 
-    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as tf:
-        json.dump(fixture_data, tf)
-        fixture_json = tf.name
-
-    backend_log = Path(tempfile.gettempdir()) / f"t004_e2e_api_{api_port}.log"
-    vite_log = Path(tempfile.gettempdir()) / f"t004_e2e_vite_{app_port}.log"
-    backend_proc: subprocess.Popen[str] | None = None
-    vite_proc: subprocess.Popen[str] | None = None
-
-    with open(backend_log, "w", encoding="utf-8") as bf, open(vite_log, "w", encoding="utf-8") as vf:
-        try:
-            backend_env = os.environ.copy()
-            backend_env.update(
-                {
-                    "DB_HOST": host,
-                    "DB_PORT": port,
-                    "DB_NAME": db_name,
-                    "DB_SSL": "false",
-                    "DB_USER": db_user,
-                    "DB_PASSWORD": db_pass,
-                }
+        seed_res = subprocess.run(
+            [str(backend_py), __file__, "--seed", "--allow-disposable-db", "--run-id", target.run_id],
+            cwd=str(REPO_ROOT),
+            env=child_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if seed_res.returncode != 0:
+            err_msg = _redact_secrets(
+                f"Fixture seed failed:\n{seed_res.stdout}\n{seed_res.stderr}",
+                target.redacted_secrets(),
             )
-            if jwt_secret:
-                backend_env["SECRET_KEY"] = jwt_secret
-                backend_env["JWT_SECRET_KEY"] = jwt_secret
+            raise RuntimeError(err_msg)
+        fixture_data = json.loads(seed_res.stdout.strip().splitlines()[-1])
 
-            backend_proc = subprocess.Popen(
-                [
-                    str(backend_py),
-                    "-m",
-                    "uvicorn",
-                    "main:app",
-                    "--host",
-                    "127.0.0.1",
-                    "--port",
-                    str(api_port),
-                ],
-                cwd=str(BACKEND_DIR),
-                env=backend_env,
-                stdout=bf,
-                stderr=subprocess.STDOUT,
-                text=True,
-            )
-            _wait_http(f"{api_url}/health", timeout=45.0, proc=backend_proc)
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as tf:
+            json.dump(fixture_data, tf)
+            fixture_json = tf.name
 
-            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-            with opener.open(f"{api_url}/openapi.json", timeout=5) as resp:
-                paths = json.loads(resp.read().decode("utf-8")).get("paths", {})
-            rev_routes = sorted(p for p in paths if "/reviews" in p)
-            assert len(rev_routes) == 9, f"Expected 9 review routes, got {rev_routes}"
-            print(f"LIVE_BACKEND_9_ROUTES_OK ({api_url})")
+        backend_log = Path(tempfile.gettempdir()) / f"t004_e2e_api_{api_port}.log"
+        vite_log = Path(tempfile.gettempdir()) / f"t004_e2e_vite_{app_port}.log"
+        backend_proc: subprocess.Popen[str] | None = None
+        vite_proc: subprocess.Popen[str] | None = None
+        prior_error: BaseException | None = None
 
-            npm_cmd = ["cmd", "/c", "npm"] if os.name == "nt" else ["npm"]
-            vite_env = os.environ.copy()
-            vite_env["VITE_API_URL"] = api_url
-            vite_proc = subprocess.Popen(
-                [*npm_cmd, "run", "dev", "--", "--port", str(app_port), "--strictPort"],
-                cwd=str(FRONTEND_DIR),
-                env=vite_env,
-                stdout=vf,
-                stderr=subprocess.STDOUT,
-                text=True,
-            )
-            _wait_http(f"{app_url}/login", timeout=45.0, proc=vite_proc)
-            print(f"LIVE_FRONTEND_READY ({app_url})")
-
-            worker_res = subprocess.run(
-                [
-                    playwright_py,
-                    __file__,
-                    "--worker",
-                    "--fixture-json",
-                    fixture_json,
-                    "--app-url",
-                    app_url,
-                    "--api-url",
-                    api_url,
-                ],
-                cwd=str(REPO_ROOT),
-                check=False,
-            )
-            if worker_res.returncode != 0:
-                raise RuntimeError(f"Browser worker failed with exit code {worker_res.returncode}")
-            return 0
-        except Exception:
-            bf.flush()
-            vf.flush()
-            print("=== API SERVER LOG TAIL ===", file=sys.stderr)
-            print(backend_log.read_text(encoding="utf-8", errors="replace")[-3000:], file=sys.stderr)
-            print("=== VITE SERVER LOG TAIL ===", file=sys.stderr)
-            print(vite_log.read_text(encoding="utf-8", errors="replace")[-2000:], file=sys.stderr)
-            raise
-        finally:
-            _terminate_tree(vite_proc)
-            _terminate_tree(backend_proc)
+        with open(backend_log, "w", encoding="utf-8") as bf, open(vite_log, "w", encoding="utf-8") as vf:
             try:
-                os.unlink(fixture_json)
-            except OSError:
-                pass
-            subprocess.run([str(backend_py), __file__, "--cleanup"], cwd=str(REPO_ROOT), check=True)
-            if main_sha_before is not None:
-                assert _sha256(env_main) == main_sha_before, ".env modified!"
-            if test_sha_before is not None:
-                assert _sha256(env_test) == test_sha_before, ".env.test modified!"
-            print("ENV_AND_DISPOSABLE_DB_CLEANUP_VERIFIED")
+                backend_env = os.environ.copy()
+                backend_env.update(
+                    {
+                        "DB_HOST": target.host,
+                        "DB_PORT": str(target.port),
+                        "DB_NAME": target.db_name,
+                        "DB_SSL": "false",
+                        "DB_USER": target.db_user,
+                        "DB_PASSWORD": target.db_pass,
+                    }
+                )
+                if target.jwt_secret:
+                    backend_env["SECRET_KEY"] = target.jwt_secret
+                    backend_env["JWT_SECRET_KEY"] = target.jwt_secret
+
+                backend_proc = subprocess.Popen(
+                    [
+                        str(backend_py),
+                        "-m",
+                        "uvicorn",
+                        "main:app",
+                        "--host",
+                        "127.0.0.1",
+                        "--port",
+                        str(api_port),
+                    ],
+                    cwd=str(BACKEND_DIR),
+                    env=backend_env,
+                    stdout=bf,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                )
+                _wait_http(f"{api_url}/health", timeout=45.0, proc=backend_proc)
+
+                opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+                with opener.open(f"{api_url}/openapi.json", timeout=5) as resp:
+                    paths = json.loads(resp.read().decode("utf-8")).get("paths", {})
+                rev_routes = sorted(p for p in paths if "/reviews" in p)
+                assert len(rev_routes) == 9, f"Expected 9 review routes, got {rev_routes}"
+                print(f"LIVE_BACKEND_9_ROUTES_OK ({api_url})")
+
+                npm_cmd = ["cmd", "/c", "npm"] if os.name == "nt" else ["npm"]
+                vite_env = os.environ.copy()
+                vite_env["VITE_API_URL"] = api_url
+                vite_proc = subprocess.Popen(
+                    [*npm_cmd, "run", "dev", "--", "--port", str(app_port), "--strictPort"],
+                    cwd=str(FRONTEND_DIR),
+                    env=vite_env,
+                    stdout=vf,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                )
+                _wait_http(f"{app_url}/login", timeout=45.0, proc=vite_proc)
+                print(f"LIVE_FRONTEND_READY ({app_url})")
+
+                worker_res = subprocess.run(
+                    [
+                        playwright_py,
+                        __file__,
+                        "--worker",
+                        "--fixture-json",
+                        fixture_json,
+                        "--app-url",
+                        app_url,
+                        "--api-url",
+                        api_url,
+                    ],
+                    cwd=str(REPO_ROOT),
+                    check=False,
+                )
+                if worker_res.returncode != 0:
+                    raise RuntimeError(f"Browser worker failed with exit code {worker_res.returncode}")
+                return 0
+            except BaseException as exc:
+                prior_error = exc
+                bf.flush()
+                vf.flush()
+                print("=== API SERVER LOG TAIL ===", file=sys.stderr)
+                print(
+                    _redact_secrets(
+                        backend_log.read_text(encoding="utf-8", errors="replace")[-3000:],
+                        target.redacted_secrets(),
+                    ),
+                    file=sys.stderr,
+                )
+                print("=== VITE SERVER LOG TAIL ===", file=sys.stderr)
+                print(
+                    _redact_secrets(
+                        vite_log.read_text(encoding="utf-8", errors="replace")[-2000:],
+                        target.redacted_secrets(),
+                    ),
+                    file=sys.stderr,
+                )
+                raise
+            finally:
+                _terminate_tree(vite_proc)
+                _terminate_tree(backend_proc)
+                try:
+                    os.unlink(fixture_json)
+                except OSError:
+                    pass
+                cleanup_res = subprocess.run(
+                    [str(backend_py), __file__, "--cleanup", "--allow-disposable-db", "--run-id", target.run_id],
+                    cwd=str(REPO_ROOT),
+                    env=child_env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                if cleanup_res.returncode != 0:
+                    cleanup_err = _redact_secrets(
+                        f"Cleanup failed (exit {cleanup_res.returncode}): {cleanup_res.stderr or cleanup_res.stdout}",
+                        target.redacted_secrets(),
+                    )
+                    print(cleanup_err, file=sys.stderr)
+                    if prior_error is None:
+                        raise RuntimeError(cleanup_err)
+                if main_sha_before is not None:
+                    assert _sha256(env_main) == main_sha_before, ".env modified!"
+                if test_sha_before is not None:
+                    assert _sha256(env_test) == test_sha_before, ".env.test modified!"
+                if cleanup_res.returncode == 0:
+                    print("ENV_AND_DISPOSABLE_DB_CLEANUP_VERIFIED")
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Planova T-004 Live E2E Verification Suite")
+    parser.add_argument(
+        "--allow-disposable-db",
+        action="store_true",
+        help="Explicitly authorize disposable test DB setup and cleanup.",
+    )
     parser.add_argument("--seed", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--cleanup", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--run-id", default="", help=argparse.SUPPRESS)
     parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--fixture-json", default="", help=argparse.SUPPRESS)
     parser.add_argument("--app-url", default="", help=argparse.SUPPRESS)
@@ -943,12 +1343,12 @@ def main() -> int:
     args = parser.parse_args()
 
     if args.seed:
-        return _run_seed_command()
+        return _run_seed_command(allow_disposable=args.allow_disposable_db, run_id=args.run_id)
     if args.cleanup:
-        return _run_cleanup_command()
+        return _run_cleanup_command(allow_disposable=args.allow_disposable_db, run_id=args.run_id)
     if args.worker:
         return _run_browser_worker(args.fixture_json, args.app_url, args.api_url)
-    return _run_orchestrator()
+    return _run_orchestrator(allow_disposable=args.allow_disposable_db)
 
 
 if __name__ == "__main__":
