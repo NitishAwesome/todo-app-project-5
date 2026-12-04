@@ -1,4 +1,6 @@
 import type { ReviewItem, ReviewTarget } from "../types/review";
+import ReviewStatusBadge from "./ReviewStatusBadge";
+import "./ReviewSubmit.css";
 
 interface ReviewTargetActionsProps {
   target: ReviewTarget;
@@ -29,35 +31,62 @@ export default function ReviewTargetActions({
 }: ReviewTargetActionsProps) {
   if (loading) {
     return (
-      <div className="review-target-actions">
-        <span>Loading review status...</span>
+      <div className="t004-target-actions" aria-busy="true">
+        <span className="t004-target-status-text" role="status">
+          Loading review status...
+        </span>
       </div>
     );
   }
 
   if (error) {
     return (
-      <div className="review-target-actions">
-        <span role="alert">{error}</span>
-        <button type="button" onClick={onRefresh}>
+      <div className="t004-target-actions">
+        <span className="t004-target-error" role="alert">
+          {error}
+        </span>
+        <button
+          type="button"
+          className="btn btn-secondary t004-action-btn"
+          onClick={onRefresh}
+        >
           Retry
         </button>
       </div>
     );
   }
 
-  const hasSubmission = latest !== null && latest !== undefined;
+  // Critical rule: undefined means unknown status; never treat it as unsubmitted.
+  if (latest === undefined) {
+    return (
+      <div className="t004-target-actions">
+        <span className="t004-target-status-text">
+          Review status unavailable
+        </span>
+        <button
+          type="button"
+          className="btn btn-secondary t004-action-btn"
+          onClick={onRefresh}
+        >
+          Retry
+        </button>
+      </div>
+    );
+  }
 
-  const canSubmit =
-    completed &&
-    (!hasSubmission || latest.review_status === "changes_requested");
+  const hasSubmission = latest !== null;
+  const isResubmittable =
+    latest !== null && latest.review_status === "changes_requested";
+  const canSubmit = completed && (latest === null || isResubmittable);
 
   return (
-    <div className="review-target-actions">
+    <div className="t004-target-actions">
+      <ReviewStatusBadge status={latest ? latest.review_status : null} />
+
       {hasSubmission && (
         <button
           type="button"
-          className="btn btn-secondary"
+          className="btn btn-secondary t004-action-btn"
           onClick={() => onViewFeedback(target)}
         >
           View feedback
@@ -67,12 +96,10 @@ export default function ReviewTargetActions({
       {canSubmit && (
         <button
           type="button"
-          className="btn btn-primary"
-          onClick={() => onSubmit(target, title, latest ?? null)}
+          className="btn btn-primary t004-action-btn"
+          onClick={() => onSubmit(target, title, latest)}
         >
-          {latest?.review_status === "changes_requested"
-            ? "Resubmit for review"
-            : "Submit for review"}
+          {isResubmittable ? "Resubmit for review" : "Submit for review"}
         </button>
       )}
     </div>
