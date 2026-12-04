@@ -964,13 +964,20 @@
 }
 
 /* ---------------- Responsive Breakpoints ---------------- */
+@media (max-width: 1180px) {
+  .t004-admin-table th,
+  .t004-admin-table td {
+    padding: 10px 10px;
+  }
+}
+
 @media (max-width: 1023px) {
   .t004-admin-kpi-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
-@media (max-width: 767px) {
+@media (max-width: 899px) {
   .t004-admin-header,
   .t004-admin-filters {
     padding: 16px;

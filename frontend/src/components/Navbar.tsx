@@ -124,11 +124,17 @@ export default function Navbar({
       <div className="navbar-right">
         {/* Quick Add Task Action Button */}
         {onAddTask && (
-          <button type="button" className="navbar-btn-add" onClick={onAddTask}>
-            <svg fill="none" viewBox="0 0 24 24" strokeWidth="2.5" stroke="currentColor">
+          <button
+            type="button"
+            className="navbar-btn-add"
+            onClick={onAddTask}
+            aria-label="Add Task"
+            title="Add Task"
+          >
+            <svg fill="none" viewBox="0 0 24 24" strokeWidth="2.5" stroke="currentColor" aria-hidden="true">
               <path strokeLinecap="round" strokeLinejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
             </svg>
-            <span>Add Task</span>
+            <span className="navbar-btn-label">Add Task</span>
           </button>
         )}
 
@@ -183,14 +189,14 @@ export default function Navbar({
           title="Sign out of Planova"
           aria-label="Sign out of your account"
         >
-          <svg fill="none" viewBox="0 0 24 24" strokeWidth="2" stroke="currentColor">
+          <svg fill="none" viewBox="0 0 24 24" strokeWidth="2" stroke="currentColor" aria-hidden="true">
             <path
               strokeLinecap="round"
               strokeLinejoin="round"
               d="M15.75 9V5.25A2.25 2.25 0 0013.5 3h-6a2.25 2.25 0 00-2.25 2.25v13.5A2.25 2.25 0 007.5 21h6a2.25 2.25 0 002.25-2.25V15m3 0l3-3m0 0l-3-3m3 3H9"
             />
           </svg>
-          <span>Logout</span>
+          <span className="navbar-btn-label">Logout</span>
         </button>
       </div>
     </header>

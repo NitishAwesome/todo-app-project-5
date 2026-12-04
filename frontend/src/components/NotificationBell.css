@@ -268,3 +268,14 @@
   border-radius: 50%;
   background: var(--primary);
 }
+
+@media (max-width: 640px) {
+  .notif-dropdown {
+    position: fixed;
+    top: 64px;
+    left: 12px;
+    right: 12px;
+    width: auto;
+    max-width: none;
+  }
+}
