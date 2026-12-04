@@ -19,6 +19,7 @@ from app.routes.habits import router as habit_router
 from app.routes.bulk import router as bulk_router
 from app.routes.dependencies import router as dependency_router
 from app.routes.admin_reviews import router as admin_review_router
+from app.routes.user_reviews import router as user_review_router
 
 app = FastAPI(
     title="Planova Task Management API",
@@ -91,7 +92,8 @@ app.include_router(habit_router)
 # Phase 6: Task Dependencies
 app.include_router(dependency_router)
 
-# Task 4 (T-004): Admin Review APIs (User Review APIs pending Mohan's PR)
+# Task 4 (T-004): User & Admin Review APIs
+app.include_router(user_review_router)
 app.include_router(admin_review_router)
 
 
