@@ -18,6 +18,7 @@ from app.routes.trash import router as trash_router
 from app.routes.habits import router as habit_router
 from app.routes.bulk import router as bulk_router
 from app.routes.dependencies import router as dependency_router
+from app.routes.review_submissions import router as review_submission_router
 
 app = FastAPI(
     title="Planova Task Management API",
@@ -89,6 +90,9 @@ app.include_router(habit_router)
 
 # Phase 6: Task Dependencies
 app.include_router(dependency_router)
+
+# Task 4: User Review Submission APIs
+app.include_router(review_submission_router)
 
 
 @app.get("/", tags=["default"])
