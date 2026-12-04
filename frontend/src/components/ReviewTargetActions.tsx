@@ -1,4 +1,6 @@
+
 import type { ReviewItem, ReviewTarget } from "../types/review";
+import ReviewStatusBadge from "./ReviewStatusBadge";
 
 interface ReviewTargetActionsProps {
   target: ReviewTarget;
@@ -27,14 +29,7 @@ export default function ReviewTargetActions({
   onSubmit,
   onViewFeedback,
 }: ReviewTargetActionsProps) {
-  if (loading) {
-    return (
-      <div className="review-target-actions">
-        <span>Loading review status...</span>
-      </div>
-    );
-  }
-
+  // Show API errors first so they are not hidden by loading state.
   if (error) {
     return (
       <div className="review-target-actions">
@@ -46,14 +41,30 @@ export default function ReviewTargetActions({
     );
   }
 
-  const hasSubmission = latest !== null && latest !== undefined;
+  // Undefined means the review status is not yet confirmed.
+  if (loading || latest === undefined) {
+    return (
+      <div
+        className="review-target-actions"
+        aria-live="polite"
+      >
+        <span>Loading review status...</span>
+      </div>
+    );
+  }
+
+  // Null means the target has no previous submission.
+  const hasSubmission = latest !== null;
 
   const canSubmit =
     completed &&
-    (!hasSubmission || latest.review_status === "changes_requested");
+    (latest === null ||
+      latest.review_status === "changes_requested");
 
   return (
     <div className="review-target-actions">
+      <ReviewStatusBadge status={latest?.review_status ?? null} />
+
       {hasSubmission && (
         <button
           type="button"
@@ -68,7 +79,7 @@ export default function ReviewTargetActions({
         <button
           type="button"
           className="btn btn-primary"
-          onClick={() => onSubmit(target, title, latest ?? null)}
+          onClick={() => onSubmit(target, title, latest)}
         >
           {latest?.review_status === "changes_requested"
             ? "Resubmit for review"

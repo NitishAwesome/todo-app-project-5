@@ -1,5 +1,5 @@
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { reviewApi } from "../reviewAPI";
 import type { ReviewItem, ReviewTarget } from "../types/review";
 import "./ReviewSubmit.css";
@@ -25,8 +25,61 @@ export default function ReviewSubmitModal({
   const [success, setSuccess] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
+  const modalRef = useRef<HTMLElement>(null);
+  const notesRef = useRef<HTMLTextAreaElement>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+
   const isResubmission = latest?.review_status === "changes_requested";
   const previousComments = isResubmission ? latest.feedback?.comments : null;
+  const attemptNumber = (latest?.attempt_number ?? 0) + 1;
+
+  useEffect(() => {
+    previousFocusRef.current =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+
+    notesRef.current?.focus();
+
+    return () => {
+      previousFocusRef.current?.focus();
+    };
+  }, []);
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !submitting) {
+        event.preventDefault();
+        onClose();
+        return;
+      }
+
+      if (event.key !== "Tab" || !modalRef.current) return;
+
+      const focusable = modalRef.current.querySelectorAll<HTMLElement>(
+        'button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])'
+      );
+
+      if (!focusable.length) {
+        event.preventDefault();
+        return;
+      }
+
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+
+    document.addEventListener("keydown", handleKeyDown);
+    return () => document.removeEventListener("keydown", handleKeyDown);
+  }, [onClose, submitting]);
 
   useEffect(() => {
     setNotes("");
@@ -35,7 +88,32 @@ export default function ReviewSubmitModal({
     setSuccess("");
   }, [latest?.id]);
 
-  const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
+  const validateEvidenceUrl = (value: string): boolean => {
+    if (!value) return true;
+
+    if (value.length > 2048) return false;
+
+    // Reject control characters, including embedded newlines and tabs.
+    if (/[\u0000-\u001F\u007F]/.test(value)) return false;
+
+    try {
+      const url = new URL(value);
+
+      if (url.protocol !== "http:" && url.protocol !== "https:") {
+        return false;
+      }
+
+      if (url.username || url.password) return false;
+
+      return Boolean(url.hostname);
+    } catch {
+      return false;
+    }
+  };
+
+  const handleSubmit = async (
+    event: React.FormEvent<HTMLFormElement>
+  ) => {
     event.preventDefault();
     setError("");
     setSuccess("");
@@ -53,16 +131,11 @@ export default function ReviewSubmitModal({
       return;
     }
 
-    if (trimmedUrl) {
-      try {
-        const url = new URL(trimmedUrl);
-        if (url.protocol !== "http:" && url.protocol !== "https:") {
-          throw new Error("Invalid protocol");
-        }
-      } catch {
-        setError("Please enter a valid HTTP or HTTPS URL.");
-        return;
-      }
+    if (!validateEvidenceUrl(trimmedUrl)) {
+      setError(
+        "Enter a valid HTTP or HTTPS URL (maximum 2,048 characters). URLs with credentials or control characters are not allowed."
+      );
+      return;
     }
 
     setSubmitting(true);
@@ -88,10 +161,12 @@ export default function ReviewSubmitModal({
   return (
     <div className="review-modal-overlay">
       <section
+        ref={modalRef}
         className="review-submit-modal"
         role="dialog"
         aria-modal="true"
         aria-labelledby="review-submit-title"
+        aria-describedby="review-submit-description"
       >
         <header className="review-modal-header">
           <div>
@@ -99,6 +174,9 @@ export default function ReviewSubmitModal({
               {isResubmission ? "Resubmit for review" : "Submit for review"}
             </h2>
             <p className="review-modal-subtitle">{title}</p>
+            <p className="review-modal-meta">
+              Type: {target.target_type} · Attempt: {attemptNumber}
+            </p>
           </div>
 
           <button
@@ -114,7 +192,10 @@ export default function ReviewSubmitModal({
 
         <form onSubmit={handleSubmit} noValidate>
           <div className="review-modal-body">
-            <p className="review-modal-info">
+            <p
+              className="review-modal-info"
+              id="review-submit-description"
+            >
               A snapshot of this task and your notes will be shared with
               eligible admins for review.
             </p>
@@ -132,6 +213,7 @@ export default function ReviewSubmitModal({
               </label>
 
               <textarea
+                ref={notesRef}
                 id="review-notes"
                 className="tfm-textarea"
                 rows={5}
@@ -157,6 +239,7 @@ export default function ReviewSubmitModal({
                 id="review-proof"
                 type="url"
                 className="tfm-input"
+                maxLength={2048}
                 placeholder="https://example.com/evidence"
                 value={proofUrl}
                 onChange={(event) => setProofUrl(event.target.value)}

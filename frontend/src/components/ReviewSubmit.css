@@ -1,3 +1,5 @@
+
+/* Modal overlay */
 .review-modal-overlay {
   position: fixed;
   inset: 0;
@@ -6,19 +8,45 @@
   align-items: center;
   justify-content: center;
   padding: 16px;
-  background: rgba(0, 0, 0, 0.55);
+  background: rgba(0, 0, 0, 0.6);
 }
 
+/* Theme variables */
 .review-submit-modal {
+  --review-bg: #ffffff;
+  --review-text: #1f2937;
+  --review-muted: #6b7280;
+  --review-secondary-bg: #f3f4f6;
+  --review-border: #d1d5db;
+  --review-accent: #2563eb;
+
   width: 100%;
   max-width: 540px;
   max-height: 90vh;
   overflow-y: auto;
   padding: 24px;
   border-radius: 14px;
-  background: var(--surface, #ffffff);
-  color: var(--text-primary, #1f2937);
-  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.2);
+  background: var(--review-bg);
+  color: var(--review-text);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.25);
+}
+
+[data-theme="dark"] .review-submit-modal {
+  --review-bg: #1f2937;
+  --review-text: #f9fafb;
+  --review-muted: #9ca3af;
+  --review-secondary-bg: #374151;
+  --review-border: #4b5563;
+  --review-accent: #60a5fa;
+}
+
+/* Header */
+.review-modal-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 20px;
 }
 
 .review-submit-modal h2 {
@@ -26,31 +54,66 @@
   font-size: 22px;
 }
 
+.review-modal-subtitle {
+  margin: 0;
+  color: var(--review-muted);
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.review-modal-meta {
+  margin-top: 8px;
+  color: var(--review-muted);
+  font-size: 13px;
+}
+
+.review-modal-close {
+  flex-shrink: 0;
+  border: none;
+  background: transparent;
+  color: var(--review-muted);
+  font-size: 26px;
+  cursor: pointer;
+}
+
+/* Modal content */
+.review-modal-body {
+  min-width: 0;
+}
+
 .review-submit-modal p {
   line-height: 1.5;
 }
 
-.review-modal-subtitle {
-  margin: 0 0 20px;
-  color: var(--text-secondary, #6b7280);
-  font-size: 14px;
-}
-
-.review-info,
-.review-feedback,
+.review-modal-info,
+.review-previous-feedback,
 .review-retention-note {
   margin: 14px 0;
   padding: 12px;
   border-radius: 8px;
-  background: var(--background-secondary, #f3f4f6);
+  background: var(--review-secondary-bg);
   font-size: 13px;
   line-height: 1.5;
 }
 
-.review-feedback {
+.review-modal-info {
+  margin-top: 0;
+}
+
+.review-previous-feedback {
   border-left: 3px solid #d97706;
 }
 
+.review-previous-feedback p {
+  margin-bottom: 0;
+  overflow-wrap: anywhere;
+}
+
+.review-required {
+  color: #dc2626;
+}
+
+/* Form fields */
 .review-submit-modal .tfm-group {
   margin-bottom: 18px;
 }
@@ -58,6 +121,7 @@
 .review-submit-modal .tfm-label {
   display: block;
   margin-bottom: 7px;
+  color: var(--review-text);
   font-weight: 600;
 }
 
@@ -65,6 +129,18 @@
 .review-submit-modal .tfm-textarea {
   width: 100%;
   box-sizing: border-box;
+  padding: 11px 12px;
+  border: 1px solid var(--review-border);
+  border-radius: 8px;
+  background: var(--review-bg);
+  color: var(--review-text);
+  font: inherit;
+}
+
+.review-submit-modal .tfm-input::placeholder,
+.review-submit-modal .tfm-textarea::placeholder {
+  color: var(--review-muted);
+  opacity: 0.8;
 }
 
 .review-submit-modal .tfm-textarea {
@@ -72,31 +148,50 @@
   resize: vertical;
 }
 
+.review-submit-modal .tfm-input:disabled,
+.review-submit-modal .tfm-textarea:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
 .review-character-count {
   display: block;
   margin-top: 5px;
-  color: var(--text-secondary, #6b7280);
+  color: var(--review-muted);
   font-size: 12px;
   text-align: right;
 }
 
-.review-alert {
+/* Alerts */
+.review-submit-modal .tfm-alert {
   margin: 14px 0;
   padding: 12px;
   border-radius: 8px;
   font-size: 14px;
+  line-height: 1.5;
 }
 
-.review-alert-error {
+.review-submit-modal .tfm-alert-error {
   background: #fef2f2;
   color: #b91c1c;
 }
 
-.review-alert-success {
+.review-submit-modal .tfm-alert-success {
   background: #ecfdf5;
   color: #047857;
 }
 
+[data-theme="dark"] .review-submit-modal .tfm-alert-error {
+  background: #451f24;
+  color: #fecaca;
+}
+
+[data-theme="dark"] .review-submit-modal .tfm-alert-success {
+  background: #143a2b;
+  color: #bbf7d0;
+}
+
+/* Footer actions */
 .review-submit-modal .tfm-actions {
   display: flex;
   justify-content: flex-end;
@@ -104,16 +199,28 @@
   margin-top: 22px;
 }
 
+/* Keyboard focus */
 .review-submit-modal button:focus-visible,
 .review-submit-modal input:focus-visible,
 .review-submit-modal textarea:focus-visible {
-  outline: 2px solid var(--accent, #2563eb);
-  outline-offset: 2px;
+  outline: 2px solid var(--review-accent);
+  outline-offset: 3px;
 }
 
+/* Mobile responsiveness */
 @media (max-width: 600px) {
+  .review-modal-overlay {
+    align-items: center;
+    padding: 12px;
+  }
+
   .review-submit-modal {
+    max-height: 92vh;
     padding: 18px;
+  }
+
+  .review-submit-modal h2 {
+    font-size: 20px;
   }
 
   .review-submit-modal .tfm-actions {
@@ -122,5 +229,6 @@
 
   .review-submit-modal .tfm-actions button {
     width: 100%;
+    min-height: 44px;
   }
 }
